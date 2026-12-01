@@ -293,10 +293,142 @@ class BLENDA4D_OT_quad_view(bpy.types.Operator):
         return {"FINISHED"}
 
 
+# --- the dividers between the four views (C4D: one line across, and the crossing moves both) -----------------------
+#
+# The four views are four Blender areas. Blender drags only the edges that share a corner point, and the two halves
+# of the middle line do not share one (the vertical line does: it moves as one already). So a press on the middle line
+# is taken here and both halves are moved together, and a press where the lines cross moves both lines, as in C4D.
+
+def grid(screen):
+    """{corner: area} when the screen shows the four views in a 2 x 2 grid, else None."""
+    vs = views(screen)
+    if len(vs) != 4:
+        return None
+    by = {corner_of(a, screen): a for a in vs}
+    return by if len(by) == 4 else None
+
+
+def _lines(by):
+    """(x of the vertical line, y of the left half of the middle line, y of the right half, gap, block x0, x1)."""
+    tl, tr, bl, br = by["PERSP"], by["TOP"], by["RIGHT"], by["FRONT"]
+    x = (tl.x + tl.width + tr.x) / 2
+    yl = (bl.y + bl.height + tl.y) / 2
+    yr = (br.y + br.height + tr.y) / 2
+    gap = max(tr.x - (tl.x + tl.width), tl.y - (bl.y + bl.height), 2)
+    return x, yl, yr, gap, tl.x, tr.x + tr.width
+
+
+def _hit(screen, mx, my):
+    """"CROSS" on the crossing, "MIDDLE" on the middle line, else None."""
+    by = grid(screen)
+    if by is None:
+        return None
+    x, yl, yr, gap, x0, x1 = _lines(by)
+    reach = gap / 2 + 2
+    near_y = abs(my - (yl if mx < x else yr)) <= reach
+    if near_y and abs(mx - x) <= reach + 2:
+        return "CROSS"
+    if near_y and x0 <= mx <= x1:
+        return "MIDDLE"
+    return None
+
+
+def _move(window, x, y, delta):
+    """Blender's own edge move, for the edge under (x, y)."""
+    area = views(window.screen)[0]
+    with bpy.context.temp_override(window=window, screen=window.screen, area=area):
+        bpy.ops.screen.area_move(x=int(round(x)), y=int(round(y)), delta=int(round(delta)))
+
+
+def straighten(window):
+    """The right half of the middle line put level with the left half (a drag Blender made on its own)."""
+    by = grid(window.screen)
+    if by is None:
+        return
+    x, yl, yr, gap, x0, x1 = _lines(by)
+    if abs(yl - yr) >= 1:
+        _move(window, (x + x1) / 2, yr, yl - yr)
+
+
+class BLENDA4D_OT_quad_divider(bpy.types.Operator):
+    bl_idname = "blenda4d.quad_divider"
+    bl_label = "Four View Divider"
+    bl_description = "Drag the line between the four views: the middle line moves across all four, the crossing moves both lines"
+    bl_options = {"INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        from . import layouts, switch
+        return switch.is_on() and not layouts.locked() and context.screen is not None and grid(context.screen) is not None
+
+    def invoke(self, context, event):
+        self.kind = _hit(context.screen, event.mouse_x, event.mouse_y)
+        if self.kind is None:
+            return {"PASS_THROUGH"}
+        straighten(context.window)
+        x, yl, yr, gap, x0, x1 = _lines(grid(context.screen))
+        self.start = (event.mouse_x, event.mouse_y)
+        self.line = [x, yl]                                # where the lines are now (kept here: an area's own size
+        self.done = [0, 0]                                 # only updates once Blender has drawn)
+        self.left_x, self.right_x = (x0 + x) / 2, (x + x1) / 2
+        context.window.cursor_modal_set("SCROLL_XY" if self.kind == "CROSS" else "MOVE_Y")
+        context.window_manager.modal_handler_add(self)
+        return {"RUNNING_MODAL"}
+
+    def _apply(self, context, event):
+        win = context.window
+        dy = event.mouse_y - self.start[1] - self.done[1]
+        if dy:
+            for hx in (self.left_x, self.right_x):        # both halves of the middle line, the same amount
+                _move(win, hx, self.line[1], dy)
+            self.line[1] += dy
+            self.done[1] += dy
+        if self.kind == "CROSS":
+            dx = event.mouse_x - self.start[0] - self.done[0]
+            if dx:
+                by = grid(win.screen)
+                y_on = by["PERSP"].y + by["PERSP"].height / 2 if by else self.line[1] + 40
+                _move(win, self.line[0], y_on, dx)        # the vertical line moves as one already
+                self.line[0] += dx
+                self.left_x += dx / 2
+                self.right_x += dx / 2
+                self.done[0] += dx
+        for a in win.screen.areas:
+            a.tag_redraw()
+
+    def modal(self, context, event):
+        if event.type == "MOUSEMOVE":
+            self._apply(context, event)
+            return {"RUNNING_MODAL"}
+        if event.type in {"LEFTMOUSE", "RIGHTMOUSE", "ESC"} and event.value == "RELEASE" or \
+                event.type in {"RIGHTMOUSE", "ESC"} and event.value == "PRESS":
+            self._apply(context, event)
+            context.window.cursor_modal_restore()
+            win = context.window
+            bpy.app.timers.register(lambda: straighten(win), first_interval=0.05)   # level, once the sizes are in
+            return {"FINISHED"}
+        return {"RUNNING_MODAL"}
+
+
+_keymaps = []
+
+
 def register():
     bpy.utils.register_class(BLENDA4D_OT_quad_view)
+    bpy.utils.register_class(BLENDA4D_OT_quad_divider)
+    kc = bpy.context.window_manager.keyconfigs.addon
+    if kc:
+        km = kc.keymaps.new(name="Screen Editing", space_type="EMPTY", region_type="WINDOW")
+        _keymaps.append((km, km.keymap_items.new(BLENDA4D_OT_quad_divider.bl_idname, "LEFTMOUSE", "PRESS", head=True)))
 
 
 def unregister():
     _saved.clear()
+    for km, kmi in _keymaps:
+        try:
+            km.keymap_items.remove(kmi)
+        except (ReferenceError, RuntimeError):
+            pass
+    _keymaps.clear()
+    bpy.utils.unregister_class(BLENDA4D_OT_quad_divider)
     bpy.utils.unregister_class(BLENDA4D_OT_quad_view)
