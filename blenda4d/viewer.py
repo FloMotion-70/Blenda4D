@@ -40,6 +40,7 @@ class Seq:
     def __init__(self, name, folder, fps):
         self.name, self.folder, self.fps, self.frames, self.open = name, folder, fps, [], True
         self.settings, self.kept = None, True              # kept: its files are the user's own, never deleted here
+        self.rendered = False                              # made by a render here, not opened from a file (delete_files)
 
     @property
     def still(self):
@@ -606,7 +607,7 @@ def begin(scene, first, last, keep, seq=None):
         folder = os.path.join(cache(), f"{len(S.seqs):04d}_{int(time.time())}")
         os.makedirs(folder, exist_ok=True)
         seq = Seq(name, folder, int(round(scene.render.fps / max(scene.render.fps_base, 1e-6))))
-        seq.kept = keep
+        seq.kept, seq.rendered = keep, True
         try:
             from . import render_settings
             seq.settings = render_settings.capture(scene)
@@ -811,6 +812,29 @@ def remove_frame(seq, index):
     S.ab_px.clear()
     S.lo, S.hi = seq.frames[0].number, seq.frames[-1].number
     show(seq, min(index, len(seq.frames) - 1))
+
+
+def delete_files(seq):
+    """Delete a render's files from disk and take it out of History: only a render made here, never pictures that
+    were opened from a file. Rows of other renders that showed the same files go too (renders written to the same
+    folder share them). Gives the number of files deleted."""
+    if not seq.rendered:
+        return 0
+    paths = {f.path for f in seq.frames}
+    _drop(paths)
+    gone = 0
+    for path in paths:
+        try:
+            os.remove(path)
+            gone += 1
+        except OSError:
+            pass
+    for q in S.seqs:
+        q.frames[:] = [f for f in q.frames if f.path not in paths]
+    S.a, S.b, S.ab = None, None, False
+    S.ab_px.clear()
+    remove([q for q in S.seqs if not q.frames])
+    return gone
 
 
 def remove(seqs):

@@ -569,6 +569,7 @@ C = {
     "RESUME": ("Resume Rendering", "PLAY", V.resume, lambda: S.resume is not None and not S.rendering, None, "Go on with the animation that was stopped: only the frames that were never made"),
     "REVEAL": ({"darwin": "Show File in Finder", "win32": "Show File in Explorer"}.get(sys.platform, "Show File in Folder"), "FILEBROWSER", _reveal, _shown, None, "Show the picture's file where it is on disk"),
     "REMOVE_FRAME": ("Remove Frame", "REMOVE", lambda: V.remove_frame(S.seq, S.index), lambda: _many() and not S.rendering, None, "Take only the frame shown out of History. A file you saved stays on disk"),
+    "DELETE": ("Delete Files from Disk...", "TRASH", lambda: bpy.ops.blenda4d.viewer_delete("INVOKE_DEFAULT"), lambda: _shown() and S.seq.rendered and not S.rendering, None, "Delete the files of a render made here from disk for good"),
     "REMOVE": ("Remove Image", "REMOVE", lambda: V.remove([S.seq]), lambda: S.seq is not None and not S.rendering, None, "Take this render out of History. Files you saved stay on disk"),
     "REMOVE_ALL": ("Remove All Images", "TRASH", lambda: V.remove(S.seqs), lambda: bool(S.seqs) and not S.rendering, None, "Empty History. Files you saved stay on disk"),
     "CLEAR": ("Clear Cache", "FILE_REFRESH", _clear_cache, lambda: bool(S.seqs), None, "Let go of the frames kept in memory; they are read again when shown"),
@@ -616,7 +617,7 @@ for _m in ("RGB", "Red", "Green", "Blue", "Luminance"):
 
 MENUS = {
     "File": ["OPEN", "SAVE", "REVEAL", None, "RENDER", "RENDER_ANIM", "RESUME", None, "SETTING", None, "POP", "DOCK"],
-    "Edit": ["REMOVE_FRAME", "REMOVE", "REMOVE_ALL", None, "CLEAR"],
+    "Edit": ["REMOVE_FRAME", "REMOVE", "REMOVE_ALL", None, "DELETE", None, "CLEAR"],
     "View": ["#zoom", "FIT", "ZOOM_IN", "ZOOM_OUT", None, "ALPHA", "FILTER", "FILTER_RESET", None, "EMBEDDED", "SCENE", None, "FOLD", "UNFOLD"],
     "Compare": ["AB", "SET_A", "SET_B", "SWAP", None, "DIFF", "DIRECTION", None, "SHOW_LINE", "SHOW_TEXT"],
     "Animation": ["#rates", None, "PLAY", "BACK", None, "PREV", "NEXT", "START", "END", None, "SET_START", "SET_END", None, "SIMPLE", "CYCLE", "PINGPONG", None, "LINK"],
@@ -624,7 +625,7 @@ MENUS = {
     "rates": ["FPS_SEQ", None] + [f"FPS_{r}" for r in V.RATES],
     "histogram": [f"HIST_{m}" for m in ("RGB", "Red", "Green", "Blue", "Luminance")],
     "transform": ["EMBEDDED", "SCENE"],
-    "context": ["REVEAL", "SAVE", None, "SET_A", "SET_B", None, "SETTING", None, "REMOVE_FRAME", "REMOVE", "REMOVE_ALL"],
+    "context": ["REVEAL", "SAVE", None, "SET_A", "SET_B", None, "SETTING", None, "REMOVE_FRAME", "REMOVE", "REMOVE_ALL", None, "DELETE"],
 }
 TITLES = {"zoom": "Zoom Values", "rates": "Frame Rate", "histogram": "Histogram", "transform": "View Transform", "context": "History"}
 TIPS = {"File": "Open, save and render", "Edit": "Remove renders and free memory", "View": "How the picture is shown", "Compare": "Compare two pictures",
@@ -819,6 +820,27 @@ class BLENDA4D_OT_viewer_save(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class BLENDA4D_OT_viewer_delete(bpy.types.Operator):
+    bl_idname = "blenda4d.viewer_delete"
+    bl_label = "Delete Files from Disk"
+    bl_description = "Delete this render's files from disk for good and take it out of History"
+    bl_options = {"INTERNAL"}
+
+    def invoke(self, context, event):
+        if S.seq is None or S.rendering or not S.seq.rendered:
+            return {"CANCELLED"}
+        count = len({f.path for f in S.seq.frames})
+        return context.window_manager.invoke_confirm(
+            self, event, title="Delete Files from Disk", icon="WARNING", confirm_text="Delete",
+            message=f"{count} file{'s' if count != 1 else ''} in {os.path.dirname(S.seq.frames[0].path)}: deleted for good")
+
+    def execute(self, context):
+        if S.seq is None or S.rendering:
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Files deleted: {V.delete_files(S.seq)}")
+        return {"FINISHED"}
+
+
 # --- clicks and wheel -----------------------------------------------------------------------------------------------------------
 def _do(action):
     kind = action[0]
@@ -981,7 +1003,8 @@ class BLENDA4D_OT_viewer_drag(bpy.types.Operator):
         return {"RUNNING_MODAL"}
 
 
-classes = (BLENDA4D_OT_viewer_cmd, BLENDA4D_OT_render_viewer, BLENDA4D_OT_viewer_open_file, BLENDA4D_OT_viewer_save, BLENDA4D_OT_viewer_press,
+classes = (BLENDA4D_OT_viewer_cmd, BLENDA4D_OT_render_viewer, BLENDA4D_OT_viewer_open_file, BLENDA4D_OT_viewer_save, BLENDA4D_OT_viewer_delete,
+           BLENDA4D_OT_viewer_press,
            BLENDA4D_OT_viewer_wheel, BLENDA4D_OT_viewer_drag, *MENU_CLASSES.values(), BLENDA4D_PT_viewer_top)
 
 
