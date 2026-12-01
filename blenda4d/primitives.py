@@ -95,7 +95,9 @@ CYCLES = {
     ("landscape", "Noise Type"): [("fBM", 0), ("Multifractal", 1), ("Hybrid Multifractal", 2), ("Ridged Multifractal", 3), ("Hetero Terrain", 4)],
 }
 NOISE_TYPES = ("FBM", "MULTIFRACTAL", "HYBRID_MULTIFRACTAL", "RIDGED_MULTIFRACTAL", "HETERO_TERRAIN")
-GROUP_VERSIONS = {"landscape": 2, "cube": 3, "pyramid": 2, "oiltank": 2}    # raised when a generator's nodes change meaning
+GROUP_VERSIONS = {"landscape": 2, "cube": 4, "pyramid": 2, "oiltank": 2, "cylinder": 2, "tube": 2, "cone": 2}
+FILLET_KINDS = ("cube", "cylinder", "tube", "cone")
+EXTRA_FILLET = "Extra Fillet"   # hidden input: a Bevel deformer's amount, added to the fillet (bevel.py)    # raised when a generator's nodes change meaning
 AXES = [("+X", 0), ("-X", 1), ("+Y", 2), ("-Y", 3), ("+Z", 4), ("-Z", 5)]      # Orientation
 for _k in ("cylinder", "plane", "disc", "cone", "torus", "pyramid", "tube", "oiltank", "capsule", "landscape", "relief"):
     CYCLES[(_k, "Orientation")] = AXES
@@ -142,7 +144,7 @@ def _fillet_cube(nodes, links, o, size):
     dim = nodes.new("ShaderNodeSeparateXYZ")
     links.new(size.outputs[0], dim.inputs[0])
     half = {k: m("MULTIPLY", dim.outputs[k], 0.5) for k in "XYZ"}
-    r = m("MINIMUM", m("MINIMUM", _cm(nodes, links, o["Fillet Radius"]), half["X"]), m("MINIMUM", half["Y"], half["Z"]))
+    r = m("MINIMUM", m("MINIMUM", _cm(nodes, links, m("ADD", o["Fillet Radius"], o[EXTRA_FILLET])), half["X"]), m("MINIMUM", half["Y"], half["Z"]))
     segs = {"X": o["Segments X"], "Y": o["Segments Z"], "Z": o["Segments Y"]}          # shown Y is Blender Z
     cube = nodes.new("GeometryNodeMeshCube")
     cube.inputs["Size"].default_value = (2.0, 2.0, 2.0)
@@ -211,6 +213,10 @@ def ensure_group(kind):
             s.min_value, s.max_value = -(2 ** 31), 2 ** 31 - 1
         elif sname == "Distortion":
             s.min_value, s.max_value = -1000.0, 1000.0
+    if kind in FILLET_KINDS:                          # not a row on the page: a Bevel deformer above sets it
+        s = tree.interface.new_socket(EXTRA_FILLET, in_out="INPUT", socket_type="NodeSocketFloat")
+        s.default_value, s.min_value, s.max_value = 0.0, 0.0, 100000.0
+        s.description = "Added to the fillet radius by a Bevel deformer on this object, so the two make one rounding (centimetres)"
     nodes, links = tree.nodes, tree.links
     gin = nodes.new("NodeGroupInput")
     gout = nodes.new("NodeGroupOutput")
@@ -408,7 +414,7 @@ def ensure_group(kind):
         links.new(o["Rotation Segments"], n2.inputs["Vertices"]); links.new(o["Height Segments"], n2.inputs["Side Segments"])
         sw = nodes.new("GeometryNodeSwitch"); sw.input_type = "GEOMETRY"
         links.new(o["Caps"], sw.inputs["Switch"]); links.new(n2.outputs["Mesh"], sw.inputs["False"]); links.new(n.outputs["Mesh"], sw.inputs["True"])
-        out = _rim_fillet(nodes, links, sw.outputs[0], o["Fillet"], o["Fillet Radius"], o["Fillet Segments"])
+        out = _rim_fillet(nodes, links, sw.outputs[0], o["Fillet"], _math(nodes, "ADD", o["Fillet Radius"], o[EXTRA_FILLET], links), o["Fillet Segments"])
     elif kind == "cyc":
         out = _cyc(nodes, links, o)
     elif kind == "plane":
@@ -448,9 +454,9 @@ def ensure_group(kind):
         # top / bottom fillets: bevel the rim at that end (radius = the fillet radius, height is drawn by the bevel width)
         pos = nodes.new("GeometryNodeInputPosition"); psep = nodes.new("ShaderNodeSeparateXYZ"); links.new(pos.outputs[0], psep.inputs[0])
         top_sel = _math(nodes, "GREATER_THAN", psep.outputs["Z"], 0.0, links)
-        out = _rim_fillet(nodes, links, out, o["Top Fillet"], o["Top Fillet Size"], o["Fillet Segments"], top_sel)
+        out = _rim_fillet(nodes, links, out, o["Top Fillet"], _math(nodes, "ADD", o["Top Fillet Size"], o[EXTRA_FILLET], links), o["Fillet Segments"], top_sel)
         bot_sel = _math(nodes, "LESS_THAN", psep.outputs["Z"], 0.0, links)
-        out = _rim_fillet(nodes, links, out, o["Bottom Fillet"], o["Bottom Fillet Size"], o["Fillet Segments"], bot_sel)
+        out = _rim_fillet(nodes, links, out, o["Bottom Fillet"], _math(nodes, "ADD", o["Bottom Fillet Size"], o[EXTRA_FILLET], links), o["Fillet Segments"], bot_sel)
     elif kind == "torus":
         ring = nodes.new("GeometryNodeCurvePrimitiveCircle")
         pipe = nodes.new("GeometryNodeCurvePrimitiveCircle")
@@ -499,7 +505,7 @@ def ensure_group(kind):
         links.new(q.outputs["Curve"], sub.inputs["Curve"])
         links.new(_math(nodes, "SUBTRACT", o["Height Segments"], 1, links), sub.inputs["Cuts"])
         out = _revolve(nodes, links, sub.outputs["Curve"], mid, o["Rotation Segments"])
-        out = _rim_fillet(nodes, links, out, o["Fillet"], o["Fillet Radius"], o["Fillet Segments"])
+        out = _rim_fillet(nodes, links, out, o["Fillet"], _math(nodes, "ADD", o["Fillet Radius"], o[EXTRA_FILLET], links), o["Fillet Segments"])
     elif kind in ("oiltank", "capsule"):
         r = _cm(nodes, links, o["Radius"])
         h = _cm(nodes, links, o["Height"])

@@ -159,10 +159,11 @@ def _process(scene, rows, claimed, new_known):
                     name = m.name
             if m is not lead and data:
                 _apply(m, data)
-            if m.show_viewport != on:
-                m.show_viewport = on
-            if m.show_render != on:
-                m.show_render = on
+            vis = on and not _carried(t, m)            # on a filleted shape the fillet carries the bevel
+            if m.show_viewport != vis:
+                m.show_viewport = vis
+            if m.show_render != vis:
+                m.show_render = vis
             claimed.add((t.name, name))
         gone = [t for t in old_targets if t not in tg]
         if not tg and lead is not None:                # under nothing: the settings wait on the row
@@ -180,7 +181,7 @@ def _process(scene, rows, claimed, new_known):
         if row.get(MOD) != name:
             row[MOD] = name
         new_known[uid] = {"parent": row.parent.name if row.parent else "", "mod": name, "obj": row.name,
-                          "targets": [t.name for t in tg]}
+                          "targets": [t.name for t in tg], "on": on}
 
 
 def sync(scene):
@@ -231,6 +232,67 @@ def sync(scene):
     _process(scene, made, claimed, new_known)
     _known.clear()
     _known.update(new_known)
+    _fillets(scene, new_known)
+
+
+# --- a Bevel on a filleted shape: one rounding, the fillet plus the bevel ------------------------------------------
+_FILLET_FLAGS = {"cube": ("Fillet",), "cylinder": ("Fillet",), "tube": ("Fillet",), "cone": ("Top Fillet", "Bottom Fillet")}
+
+
+def _shape_mod(ob):
+    """(kind, its generator modifier) of a procedural shape that has a fillet, else (None, None)."""
+    from . import primitives
+    kind = primitives.TYPE_TO_KIND.get(ob.get("b4d_type"))
+    if kind not in _FILLET_FLAGS:
+        return None, None
+    m = next((m for m in ob.modifiers if m.type == "NODES" and m.node_group is not None
+              and m.node_group.name.startswith("Blenda ")
+              and primitives.EXTRA_FILLET in m.node_group.interface.items_tree), None)
+    return (kind, m) if m is not None else (None, None)
+
+
+def _fillet_on(ob):
+    kind, gm = _shape_mod(ob)
+    return gm is not None and any(bool(_get(gm, f)) for f in _FILLET_FLAGS[kind])
+
+
+def _carried(ob, m):
+    """Does the shape's fillet carry this Bevel (edges, measured in length, on a shape whose fillet is on)?"""
+    return m.affect == "EDGES" and m.offset_type != "PERCENT" and _fillet_on(ob)
+
+
+def _get(m, name):
+    from . import primitives
+    try:
+        owner, attr = primitives.input_slot(m, name)
+        return owner.path_resolve(attr) if attr.startswith("[") else getattr(owner, attr)
+    except (KeyError, ValueError):
+        return None
+
+
+def _fillets(scene, rows):
+    """A Bevel on a shape whose fillet is on adds its Amount to the fillet (the hidden Extra Fillet input), so the two
+    make one rounding: a bevel alone finds no sharp edge on a filleted shape. Everything else: Extra Fillet back to 0."""
+    from . import primitives
+    extra = {}
+    for k in rows.values():
+        for n in k["targets"]:
+            t = scene.objects.get(n)
+            m = _bevel(t, k["mod"])
+            if m is None or not k.get("on", True) or not _carried(t, m):
+                continue
+            extra[n] = extra.get(n, 0.0) + m.width / 0.01          # metres -> the shape's centimetres
+    for ob in scene.objects:
+        if ob.type != "MESH":
+            continue
+        kind, gm = _shape_mod(ob)
+        if gm is None:
+            continue
+        want = round(extra.get(ob.name, 0.0), 4) if _fillet_on(ob) else 0.0
+        have = _get(gm, primitives.EXTRA_FILLET)
+        if have is not None and abs(have - want) > 1e-4:
+            primitives.set_input(gm, gm.node_group.interface.items_tree[primitives.EXTRA_FILLET].identifier, want)
+            ob.update_tag()                            # Blender 5.2 does not redraw the shape for an input set here
 
 
 def remove_rows(scene=None):
