@@ -198,9 +198,9 @@ class BLENDA4D_OT_check_updates(bpy.types.Operator):
         context.window_manager.event_timer_remove(self._timer)
         new = available()
         if new:
-            _tell(context, f"Blenda 4D {new} is available.", "IMPORT", new)
+            _tell(context, f"Blenda 4D {new} is available (you have {installed()}).", "IMPORT", new)
         else:
-            _tell(context, "You are up to date.", "CHECKMARK")
+            _tell(context, f"You are up to date: Blenda 4D {installed()}.", "CHECKMARK")
         for w in context.window_manager.windows:
             for a in w.screen.areas:
                 a.tag_redraw()
