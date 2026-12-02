@@ -164,9 +164,11 @@ def set_mode(on, forget=False):
         _screen_chrome(True)
         _render_window(True)
         prefs_memory.commit()
-        for scene in bpy.data.scenes:
-            scene.unit_settings.system = "METRIC"
-            scene.unit_settings.length_unit = "CENTIMETERS"
+        for scene in bpy.data.scenes:                      # centimetres once per scene; a unit chosen after that
+            if not scene.get("b4d_units"):                 # (millimetres for CAD work) stays (Discord, ReVerthex)
+                scene.unit_settings.system = "METRIC"
+                scene.unit_settings.length_unit = "CENTIMETERS"
+                scene["b4d_units"] = True
         _on[0] = True
         if not bpy.app.background:
             windows = list(bpy.context.window_manager.windows)
