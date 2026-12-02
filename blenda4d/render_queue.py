@@ -80,7 +80,26 @@ def _new_job(path):
     return job
 
 
+def sync_rows():
+    """The File cells are toggles of WindowManager.b4d_rq.rows (one per job, in list order): a toggle acts as soon as
+    it is pressed, so a press on a job can start dragging it."""
+    wm = bpy.context.window_manager
+    props = getattr(wm, "b4d_rq", None) if wm else None
+    if props is None:
+        return
+    rows = props.rows
+    if [r.jid for r in rows] == [j["id"] for j in S.jobs]:
+        return
+    rows.clear()
+    for j in S.jobs:
+        rows.add().jid = j["id"]
+
+
 def save():
+    try:
+        sync_rows()
+    except (AttributeError, RuntimeError):     # while Blender is drawing, or closing: the next change syncs
+        pass
     os.makedirs(folder(), exist_ok=True)
     keep = [{k: v for k, v in j.items() if k != "log_lines"} for j in S.jobs]
     tmp = list_path() + ".tmp"
@@ -627,6 +646,240 @@ class BLENDA4D_OT_rq_pick(bpy.types.Operator):
         return {"FINISHED"}
 
 
+# --- drag to reorder ----------------------------------------------------------------------------------------------------
+D = {}            # the drag under way: jid (pressed job), y (press, window pixels), mouse_y, dragging, only (select on release)
+W = {"press": None, "window": 0}     # the watcher: the last press (x, y, shift, toggle, time) and its window
+_drop_line = [None]    # the draw handler of the drop line
+
+
+def _press_mods():
+    p = W["press"]
+    if p is None or time.time() - p[4] > 1.0:
+        return False, False
+    return p[2], p[3]
+
+
+def row_pressed(jid):
+    """A job's File cell was pressed: select it as a list does, and get ready to drag it (and the jobs selected with it)."""
+    p = W["press"]
+    if p is not None and D.get("press_t") == p[4]:
+        return                                  # Blender's drag over toggles reached another row: the same press
+    shift, toggle = _press_mods()
+    if not shift and not toggle and jid in S.selected and len(S.selected) > 1:
+        D.update(jid=jid, only=True)            # keep the selection to drag it; a plain click selects this one alone
+    else:
+        pick(jid, shift, toggle)
+        D.update(jid=jid, only=False)
+    D["y"] = p[1] if p is not None else None
+    D["press_t"] = p[4] if p is not None else None
+    D["dragging"] = False
+    ensure_watcher()
+    if p is not None:
+        bpy.app.timers.register(_start_drag, first_interval=0.0)
+
+
+def _finish_press():
+    """The press is over. Its button may still report itself pressed (on the job now in its row): that is ignored."""
+    t = D.get("press_t")
+    D.clear()
+    D["press_t"] = t
+
+
+def _start_drag():
+    """The drag follows the mouse ahead of Blender's own drag over toggles (which would switch the rows it crosses)."""
+    win = window()
+    area = next((a for a in win.screen.areas if roles.role(a) == ROLE), None) if win else None
+    if area is None or D.get("jid") is None:
+        return None
+    try:
+        with bpy.context.temp_override(window=win, area=area):
+            bpy.ops.blenda4d.rq_drag("INVOKE_DEFAULT")
+    except (RuntimeError, ReferenceError) as ex:
+        print("Blenda 4D: render queue drag not started:", ex)
+    return None
+
+
+class BLENDA4D_OT_rq_drag(bpy.types.Operator):
+    """Moves the pressed job (and the jobs selected with it) to where the mouse lets go; a line shows where."""
+    bl_idname = "blenda4d.rq_drag"
+    bl_label = "Move Jobs"
+    bl_options = {"INTERNAL"}
+
+    def invoke(self, context, event):
+        D["drag_op"] = True
+        context.window_manager.modal_handler_add(self)
+        return {"RUNNING_MODAL"}
+
+    def modal(self, context, event):
+        if D.get("jid") is None or (event.type == "LEFTMOUSE" and event.value == "PRESS"):
+            return {"FINISHED", "PASS_THROUGH"}  # its press is over (a new press starts a new drag)
+        if event.type in ("MOUSEMOVE", "INBETWEEN_MOUSEMOVE"):
+            D["mouse_y"] = event.mouse_y
+            if not D["dragging"] and not D.get("cancelled") and D.get("y") is not None and                     abs(event.mouse_y - D["y"]) > pitch() * 0.4:
+                D["dragging"] = True
+            if D["dragging"]:
+                redraw()
+            p = W["press"]
+            if not D.get("above") and p is not None and                     abs(event.mouse_x - p[0]) + abs(event.mouse_y - p[1]) > _toggle_drag_threshold():
+                # this move starts Blender's own drag over toggles, which would then take every event up to and
+                # including the release; follow from above it instead, so the release reaches here first
+                D["above"] = True
+                bpy.app.timers.register(_start_drag, first_interval=0.0)
+                return {"FINISHED", "PASS_THROUGH"}
+            return {"PASS_THROUGH"}
+        if event.type == "LEFTMOUSE" and event.value == "RELEASE":
+            if D["dragging"]:
+                D["mouse_y"] = event.mouse_y
+                drop()
+            elif D.get("only") and not D.get("cancelled"):
+                pick(D["jid"])
+            _finish_press()
+            redraw()
+            return {"FINISHED", "PASS_THROUGH"}    # Blender's own drag handling ends on the same release
+        if event.type in ("ESC", "RIGHTMOUSE") and D["dragging"]:
+            D["dragging"], D["cancelled"] = False, True
+            redraw()
+            return {"RUNNING_MODAL"}
+        return {"PASS_THROUGH"}
+
+
+def _toggle_drag_threshold():
+    """How far the mouse moves, held on a toggle, before Blender's drag over toggles starts (as Blender measures it)."""
+    prefs = bpy.context.preferences
+    return min(prefs.inputs.drag_threshold_mouse * prefs.system.ui_scale, round(20 * prefs.system.ui_scale) / 2)
+
+
+def pitch():
+    """One job row's height in the queue's region, in pixels (Blender's widget unit, with the region's zoom)."""
+    prefs = bpy.context.preferences.system
+    unit = round(18 * prefs.ui_scale) + 2 * prefs.pixel_size
+    w = window()
+    region = next((r for a in w.screen.areas if roles.role(a) == ROLE for r in a.regions if r.type == "WINDOW"), None) if w else None
+    if region is None:
+        return unit
+    v2d = region.view2d
+    a, b = v2d.view_to_region(0, 0, clip=False)[1], v2d.view_to_region(0, 1000, clip=False)[1]
+    return unit * abs(b - a) / 1000 if b != a else unit
+
+
+def drop_slot():
+    """Where the dragged jobs would land: 0 (above the first) to len(jobs) (below the last)."""
+    ids = [j["id"] for j in S.jobs]
+    if D.get("jid") not in ids or D.get("y") is None or D.get("mouse_y") is None:
+        return None
+    i = ids.index(D["jid"])
+    d = (D["y"] - D["mouse_y"]) / pitch()     # rows travelled, down is positive
+    h = i + round(d)
+    slot = h if d - (h - i) < 0 else h + 1
+    return max(0, min(len(ids), slot))
+
+
+def drop():
+    slot = drop_slot()
+    if slot is None:
+        return False
+    if D["jid"] not in S.selected:
+        S.selected = {D["jid"]}
+    moving = [j for j in S.jobs if j["id"] in S.selected]
+    rest = [j for j in S.jobs if j["id"] not in S.selected]
+    at = sum(1 for j in S.jobs[:slot] if j["id"] not in S.selected)
+    new = rest[:at] + moving + rest[at:]
+    if [j["id"] for j in new] == [j["id"] for j in S.jobs]:
+        return False
+    S.jobs = new
+    save()
+    return True
+
+
+def _draw_line():
+    if not D.get("dragging"):
+        return
+    ctx = bpy.context
+    if ctx.window is None or ctx.window.as_pointer() != W["window"] or roles.role(ctx.area) != ROLE:
+        return
+    slot = drop_slot()
+    if slot is None:
+        return
+    ids = [j["id"] for j in S.jobs]
+    i = ids.index(D["jid"])
+    y = D["y"] - (slot - i) * pitch() + pitch() / 2 - ctx.region.y
+    x0, x1 = 6, ctx.region.width - 20
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+    sh = gpu.shader.from_builtin("UNIFORM_COLOR")
+    col = ctx.preferences.themes[0].user_interface.wcol_tool.inner_sel     # the blue of a pressed button
+    gpu.state.line_width_set(2.0)
+    batch = batch_for_shader(sh, "LINES", {"pos": [(x0, y), (x1, y)]})
+    sh.uniform_float("color", (col[0], col[1], col[2], 1.0))
+    sh.bind()
+    batch.draw(sh)
+    gpu.state.line_width_set(1.0)
+
+
+class BLENDA4D_OT_rq_watch(bpy.types.Operator):
+    """Notes each press in the Render Queue window, with its keys (Shift, Ctrl or Cmd), and passes every event on."""
+    bl_idname = "blenda4d.rq_watch"
+    bl_label = "Render Queue Mouse"
+    bl_options = {"INTERNAL"}
+
+    def invoke(self, context, event):
+        W["window"] = context.window.as_pointer()
+        context.window_manager.modal_handler_add(self)
+        return {"RUNNING_MODAL"}
+
+    def modal(self, context, event):
+        w = window()
+        if w is None or w.as_pointer() != W["window"]:
+            W["window"] = 0
+            D.clear()
+            return {"CANCELLED"}
+        if event.type == "LEFTMOUSE" and event.value == "PRESS":
+            W["press"] = (event.mouse_x, event.mouse_y, event.shift, event.ctrl or event.oskey, time.time())
+            D.clear()
+        elif event.type == "LEFTMOUSE" and event.value == "RELEASE" and D.get("jid") is not None                 and not D.get("drag_op"):
+            if D.get("only"):                   # a quick click inside a selection, let go before a drag began
+                pick(D["jid"])
+            _finish_press()
+        return {"PASS_THROUGH"}
+
+
+def ensure_watcher():
+    """The watcher runs in the queue window (one at a time); started when the window opens or on the first press."""
+    w = window()
+    if w is None or W["window"] == w.as_pointer():
+        return
+
+    def start():
+        win = window()
+        if win is None or W["window"] == win.as_pointer():
+            return None
+        area = next((a for a in win.screen.areas if roles.role(a) == ROLE), None)
+        if area is None:
+            return None
+        try:
+            with bpy.context.temp_override(window=win, area=area):
+                bpy.ops.blenda4d.rq_watch("INVOKE_DEFAULT")
+        except (RuntimeError, ReferenceError) as ex:
+            print("Blenda 4D: render queue mouse not followed:", ex)
+        return None
+    bpy.app.timers.register(start, first_interval=0.0)
+
+
+def _row_get(self):
+    return self.jid in S.selected
+
+
+def _row_set(self, _value):
+    row_pressed(self.jid)
+
+
+class BLENDA4D_RQRow(bpy.types.PropertyGroup):
+    jid: bpy.props.IntProperty()
+    sel: bpy.props.BoolProperty(name="Select Job", get=_row_get, set=_row_set,
+                                description="Select this job. Shift adds the jobs in between, Ctrl or Cmd adds or "
+                                            "removes one. Drag it up or down to move it (with the jobs selected with it)")
+
+
 RESULT_TIP = ("Status: green check, Done; yellow dot, In progress; red dot, Failed (the Message says why); grey dot, "
               "Waiting or Stopped")
 
@@ -1000,6 +1253,7 @@ def engine_label(j):
 
 
 class BLENDA4D_RenderQueueProps(bpy.types.PropertyGroup):
+    rows: bpy.props.CollectionProperty(type=BLENDA4D_RQRow)
     engine: bpy.props.EnumProperty(name="Renderer", items=_engine_list, get=_engine_get, set=_engine_set,
                                    description="Render every job with this renderer (Render Engine in Blender), or "
                                                "with the one each scene was saved with")
@@ -1120,7 +1374,11 @@ def _list(layout):
         cells[1].operator(BLENDA4D_OT_rq_enable.bl_idname, text="", emboss=False,
                           icon="CHECKBOX_HLT" if j["enabled"] else "CHECKBOX_DEHLT").jid = j["id"]
         name = os.path.basename(j["file"])
-        cells[2].operator(BLENDA4D_OT_rq_pick.bl_idname, text=name, depress=sel, emboss=sel).jid = j["id"]
+        rows = bpy.context.window_manager.b4d_rq.rows
+        if pos - 1 < len(rows) and rows[pos - 1].jid == j["id"]:
+            cells[2].prop(rows[pos - 1], "sel", text=name, toggle=True, emboss=sel)
+        else:
+            cells[2].operator(BLENDA4D_OT_rq_pick.bl_idname, text=name, depress=sel, emboss=sel).jid = j["id"]
         value, icon = dot(j)                         # the mark and its word: Done, In progress, Failed, Stopped, Waiting
         word = STATUS.get(j["status"], j["status"])
         st = cells[3].row(align=True)                # the mark (its tooltip explains the marks), then the word
@@ -1311,6 +1569,8 @@ def open_window(context):
         try:
             roles.hide_nav(area, win)
             area.tag_redraw()
+            sync_rows()
+            ensure_watcher()
         except (ReferenceError, RuntimeError):
             pass
         return None
@@ -1355,7 +1615,7 @@ def _close_window():
                 pass
 
 
-CLASSES = [BLENDA4D_OT_rq_result, BLENDA4D_OT_rq_cmd, BLENDA4D_OT_rq_open, BLENDA4D_OT_rq_add_current, BLENDA4D_OT_rq_pick, BLENDA4D_OT_rq_enable,
+CLASSES = [BLENDA4D_RQRow, BLENDA4D_OT_rq_watch, BLENDA4D_OT_rq_drag, BLENDA4D_OT_rq_result, BLENDA4D_OT_rq_cmd, BLENDA4D_OT_rq_open, BLENDA4D_OT_rq_add_current, BLENDA4D_OT_rq_pick, BLENDA4D_OT_rq_enable,
            BLENDA4D_OT_rq_set, BLENDA4D_OT_rq_preset, BLENDA4D_OT_rq_edit, BLENDA4D_OT_rq_key, BLENDA4D_MT_rq_rset,
            BLENDA4D_MT_rq_camera, BLENDA4D_MT_rq_variation, BLENDA4D_MT_rq_engine, BLENDA4D_RenderQueueProps, BLENDA4D_PT_render_queue,
            BLENDA4D_OT_render_queue, BLENDA4D_OT_add_to_render_queue] + MENU_CLASSES
@@ -1368,7 +1628,9 @@ def _first_load():
         find_engines()
         if not S.loaded:
             load()
+            sync_rows()
             redraw()
+        ensure_watcher()
     except Exception as ex:
         S.loaded = True
         print("Blenda 4D: render queue list not read:", ex)
@@ -1389,6 +1651,8 @@ def register():
             _keymaps.append((km, kmi))
     atexit.unregister(_at_exit)
     atexit.register(_at_exit)
+    if _drop_line[0] is None:
+        _drop_line[0] = bpy.types.SpaceProperties.draw_handler_add(_draw_line, (), "WINDOW", "POST_PIXEL")
     bpy.app.timers.register(_first_load, first_interval=0.1)
 
 
@@ -1399,6 +1663,11 @@ def unregister():
         _kill(proc)
     S.probes.clear()
     S.loaded = False
+    D.clear()
+    W["window"] = 0
+    if _drop_line[0] is not None:
+        bpy.types.SpaceProperties.draw_handler_remove(_drop_line[0], "WINDOW")
+        _drop_line[0] = None
     for t in (_poll, _first_load):
         if bpy.app.timers.is_registered(t):
             bpy.app.timers.unregister(t)

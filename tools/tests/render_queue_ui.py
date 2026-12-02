@@ -183,6 +183,40 @@ def at(text):
     return xs[len(xs) // 2], y
 
 
+def row(jid):
+    """The scan's name for a job's File cell: the row toggle at the job's place in the list."""
+    i = [j["id"] for j in RQ.S.jobs].index(jid)
+    return f"b4d_rq.rows[{i}].sel"
+
+
+def drag(jid, rows, shot_name=None):
+    """Generator: press on the job's File cell, move `rows` rows down (negative: up) in small steps, let go."""
+    x, y = at(row(jid))
+    move(x, y)
+    yield
+    w = q_win()
+    w.event_simulate("LEFTMOUSE", "PRESS", x=x, y=y)
+    yield
+    yield
+    step = RQ.pitch() * rows / 10
+    for k in range(1, 11):
+        w.event_simulate("MOUSEMOVE", "NOTHING", x=x, y=int(y - step * k))
+        yield
+    for _ in range(4):
+        yield
+    if shot_name:
+        RQ.redraw()
+        for _ in range(4):
+            yield
+        with bpy.context.temp_override(window=w):
+            bpy.ops.screen.screenshot(filepath=os.path.join(OUT, shot_name + ".png"))
+        print("B4D RQ SHOT", shot_name, flush=True)
+        check("a line shows where the jobs will land while dragging", RQ.D.get("dragging") and RQ.drop_slot() is not None)
+    w.event_simulate("LEFTMOUSE", "RELEASE", x=x, y=int(y - step * 10))
+    for _ in range(6):
+        yield
+
+
 def click(text, **mods):
     x, y = at(text)
     yield from click_at(x, y, **mods)
@@ -241,6 +275,50 @@ def _icon(name):
     return p.icon_id if p is not None else -1
 
 
+VAR = {}
+
+
+def _material(name, rgb):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED").inputs["Base Color"].default_value = (*rgb, 1)
+    m.diffuse_color = (*rgb, 1)                         # what Workbench shows
+    return m
+
+
+def make_variation():
+    """scene_b.blend: Default keeps a grey cube; the variation "Red Look" (recorded through Variations) makes it red."""
+    from blenda4d import variations as V
+    sc = bpy.context.scene
+    cube = bpy.data.objects["Cube"]
+    grey, red = _material("Look Grey", (0.5, 0.5, 0.5)), _material("Look Red", (1.0, 0.0, 0.0))
+    if cube.material_slots:
+        cube.material_slots[0].material = grey
+    else:
+        cube.data.materials.append(grey)
+    V.ensure(sc)
+    yield from wait(3)
+    VAR["uid"] = V.new(sc, name="Red Look")
+    yield from wait(3)
+    cube.material_slots[0].material = red
+    yield from wait(6)
+    check("the scene's variation Red Look records the red cube", bool(V.changes(V.find(sc, VAR["uid"]))))
+    V.activate(sc, V.DEFAULT)
+    yield from wait(3)
+    check("and Default keeps it grey", cube.material_slots[0].material == grey)
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUT, "scene_b.blend"), copy=True)
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUT, "scene_a.blend"))
+
+
+def red_share(path):
+    """The share of an image's pixels that are clearly red."""
+    im = bpy.data.images.load(path)
+    px = list(im.pixels)
+    bpy.data.images.remove(im)
+    n = len(px) // 4
+    return sum(1 for i in range(n) if px[4 * i] > 0.3 and px[4 * i] > 2.5 * max(px[4 * i + 1], px[4 * i + 2])) / max(1, n)
+
+
 def make_scenes():
     sc = bpy.context.scene
     sc.render.engine = "BLENDER_WORKBENCH"
@@ -272,6 +350,7 @@ def steps_part1():
     yield from wait(12)                                  # the sample scene and Blenda's layout
     _copy_key()
     make_scenes()
+    yield from make_variation()
     from blenda4d import menus
     ops = [i[1] for i in menus.MAIN["Render"] if i != menus.SEP]
     check("Render menu has Add to Render Queue and Render Queue...",
@@ -301,21 +380,40 @@ def steps_part1():
     yield from shot("rq_three_jobs")
     ids = [j["id"] for j in RQ.S.jobs]
     # rows: click a file name to select it; Shift and Cmd
-    yield from click(f"rq_pick(jid={ids[1]})")
+    yield from click(row(ids[1]))
     check("click a job selects it", RQ.S.selected == {ids[1]} and RQ.S.active == ids[1], RQ.S.selected)
-    # Shift and Cmd: Blender's simulated clicks do not carry the keyboard's modifier state to a button (the button reads
-    # the window's state, which only real keys set), so the selection rules the button uses are checked directly
-    RQ.pick(ids[2], shift=True)
-    check("Shift-click selects the jobs in between (rule)", RQ.S.selected == {ids[1], ids[2]}, RQ.S.selected)
-    RQ.pick(ids[1], toggle=True)
-    check("Cmd-click takes one out (rule)", RQ.S.selected == {ids[2]}, RQ.S.selected)
+    yield from click(row(ids[2]), shift=True)
+    check("Shift-click selects the jobs in between", RQ.S.selected == {ids[1], ids[2]}, RQ.S.selected)
+    yield from click(row(ids[1]), oskey=True)
+    check("Cmd-click takes one out", RQ.S.selected == {ids[2]}, RQ.S.selected)
+    # drag to reorder: one job, then a selection of two
+    yield from scan()
+    yield from drag(ids[0], 1.6, "rq_drag")
+    order = [j["id"] for j in RQ.S.jobs]
+    check("dragging a job down drops it where the line was", order == [ids[1], ids[0], ids[2]], order)
+    yield from scan()
+    yield from drag(ids[0], -1.6)
+    order = [j["id"] for j in RQ.S.jobs]
+    check("dragging it up puts it back", order == ids, order)
+    yield from scan()
+    yield from click(row(ids[1]))
+    yield from click(row(ids[2]), shift=True)
+    yield from drag(ids[2], -2.6)
+    order = [j["id"] for j in RQ.S.jobs]
+    check("dragging a selection moves all its jobs", order == [ids[1], ids[2], ids[0]], order)
+    yield from scan()
+    yield from drag(ids[0], -2.6)
+    order = [j["id"] for j in RQ.S.jobs]
+    check("and a job dragged to the top lands first", order == ids, order)
+    yield from scan()
+    yield from click(row(ids[2]))
     # the Render box
     yield from click(f"rq_enable(jid={ids[2]})")
     check("Render box switches a job off", not RQ.job(ids[2])["enabled"])
     yield from click(f"rq_enable(jid={ids[2]})")
     check("Render box switches it on again", RQ.job(ids[2])["enabled"])
     # order: Alt+Up / Alt+Down over the list, and Jobs > Move Down
-    move(*at(f"rq_pick(jid={ids[2]})"))
+    move(*at(row(ids[2])))
     yield
     key("UP_ARROW", alt=True)
     yield from wait(2)
@@ -324,13 +422,13 @@ def steps_part1():
     yield from wait(2)
     check("Alt+Down moves it back", [j["id"] for j in RQ.S.jobs] == ids)
     yield from scan()
-    yield from click(f"rq_pick(jid={ids[1]})")
+    yield from click(row(ids[1]))
     yield from pick_from_menu(*bar_menu("Jobs"), 4, lambda: [j["id"] for j in RQ.S.jobs] == [ids[0], ids[2], ids[1]],
                               "Jobs > Move Down moves the selected job down")
     yield from pick_from_menu(*bar_menu("Jobs"), 3, lambda: [j["id"] for j in RQ.S.jobs] == ids, "Jobs > Move Up moves it back")
     # the Basic page of job 1: its render setting and camera
     yield from scan()
-    yield from click(f"rq_pick(jid={ids[0]})")
+    yield from click(row(ids[0]))
     yield from scroll(True)
     yield from scan()
     yield from shot("rq_basic_lower")
@@ -341,7 +439,7 @@ def steps_part1():
     # the Renderer menu for job 3 alone: Workbench, whatever the queue's choice
     yield from scroll(False)
     yield from scan()
-    yield from click(f"rq_pick(jid={ids[2]})")
+    yield from click(row(ids[2]))
     yield from scroll(True)
     yield from scan()
     yield from pick_from_menu(page_menu_x(), page_menu_y(3), 2 + [k for k, _n in RQ.engines()].index("BLENDER_WORKBENCH"),
@@ -358,7 +456,7 @@ def steps_part1():
     # job 2 saves somewhere else: typed into its Output File field
     yield from scroll(False)
     yield from scan()
-    yield from click(f"rq_pick(jid={ids[1]})")
+    yield from click(row(ids[1]))
     yield from scroll(True)
     yield from scan()
     yield from click("b4d_rq.output")
@@ -370,6 +468,11 @@ def steps_part1():
     check("typing a path into Output File sets the job's save path", RQ.job(ids[1])["output"] == os.path.join(OUT, "out_b", "b_"),
           RQ.job(ids[1])["output"])
     yield from shot("rq_basic_paths")
+    names = [n for _u, n in RQ.job(ids[1])["variations"]]
+    check("the queue read job 2's variations", names == ["Default", "Red Look"], names)
+    yield from pick_from_menu(page_menu_x(), page_menu_y(0), 2, lambda: RQ.job(ids[1])["variation"] == VAR.get("uid"),
+                              "Variation menu picks Red Look for job 2")
+    check("the list shows it", RQ.variation_label(RQ.job(ids[1])) == "Red Look", RQ.variation_label(RQ.job(ids[1])))
     # the queue's Renderer (toolbar): EEVEE for every job without its own
     yield from scroll(False)
     yield from scan()
@@ -427,12 +530,19 @@ def steps_part1():
     check("job 1 rendered with the queue's renderer (EEVEE)", "BLENDER_EEVEE" in log1, log1[-160:])
     check("job 3 rendered with its own renderer (Workbench)", "BLENDER_WORKBENCH" in log3)
     check("job 2 saved to its own Output File", os.path.isfile(os.path.join(OUT, "out_b", "b_0001.png")))
+    log2 = " ".join(t for _s, t in RQ.job(ids[1])["log_lines"])
+    check("job 2 rendered its variation", "variation Red Look" in log2, log2[-200:])
+    b1, a3 = os.path.join(OUT, "out_b", "b_0001.png"), os.path.join(a, "a_3_0001.png")
+    if os.path.isfile(b1) and os.path.isfile(a3):
+        rb, ra = red_share(b1), red_share(a3)
+        check("job 2's frames show the variation's look (a red cube)", rb > 0.01, f"{rb:.3f}")
+        check("job 3, on Default, shows no red cube", ra < 0.002, f"{ra:.3f}")
     renamed = [f for f in files if f.startswith("a_3_")]
     check("job 3 saves where job 1 does: renamed, nothing overwritten", len(renamed) == 3, renamed)
     yield from shot("rq_finished")
     # the last toolbar group, Show/Filter
     yield from scan()
-    yield from click(f"rq_pick(jid={ids[1]})")
+    yield from click(row(ids[1]))
     yield from scan()
     revealed.clear()
     yield from click('cmd="show_image"')
@@ -468,7 +578,7 @@ def steps_part1():
     yield from wait(3)
     check("and the details again", not RQ.S.compact)
     yield from scan()
-    yield from click(f"rq_pick(jid={ids[2]})")
+    yield from click(row(ids[2]))
     yield from scan()
     yield from click('cmd="delete"')
     check("Remove takes the selected job out", [j["id"] for j in RQ.S.jobs] == ids[:2])
