@@ -46,6 +46,24 @@ def _in_view(context, fn):
         return fn()
 
 
+def _reopen(op, menu):
+    """A checkbox ticked in one of these menus: open the menu again under the mouse, so several can be ticked in a
+    row without pressing and holding each time (Blender closes a menu after every choice). Blender opens it with the
+    same row under the mouse."""
+    if getattr(op, "reopen", False):
+        try:
+            bpy.ops.wm.call_menu(name=menu)
+        except RuntimeError:
+            pass
+
+
+NONE_KEY = "b4d_snap_none"           # on the scene: every Snap To option unticked (Blender keeps Grid underneath)
+
+
+def snap_none(scene):
+    return bool(scene.get(NONE_KEY))
+
+
 def _snap_elements():
     return {i.identifier for i in bpy.types.ToolSettings.bl_rna.properties["snap_elements"].enum_items}
 
@@ -69,10 +87,14 @@ class BLENDA4D_OT_tb_snap(bpy.types.Operator):
     bl_label = "Snapping"
     bl_description = "Snapping (Snap in Blender): turn snapping on or off. Press and hold to choose what to snap to"
     bl_options = {"UNDO"}
+    reopen: bpy.props.BoolProperty(options={"SKIP_SAVE", "HIDDEN"})
 
     def execute(self, context):
         ts = context.tool_settings
         _set(ts, "use_snap", not ts.use_snap)
+        if ts.use_snap and snap_none(context.scene):        # on again with nothing ticked: Grid, as Blender has it
+            del context.scene[NONE_KEY]
+        _reopen(self, "BLENDA4D_MT_tb_snap")
         return {"FINISHED"}
 
 
@@ -82,22 +104,31 @@ class BLENDA4D_OT_tb_snap_to(bpy.types.Operator):
     bl_description = "Snap to this kind of element as well (or not any more)"
     bl_options = {"UNDO"}
     element: bpy.props.StringProperty()
+    reopen: bpy.props.BoolProperty(options={"SKIP_SAVE", "HIDDEN"})
 
     def execute(self, context):
         ts = context.tool_settings
+        scene = context.scene
         if self.element == "CLOSEST":
             _set(ts, "snap_target", "CENTER" if ts.snap_target == "CLOSEST" else "CLOSEST")
+            _reopen(self, "BLENDA4D_MT_tb_snap")
             return {"FINISHED"}
         if self.element not in _snap_elements():
             return {"CANCELLED"}
         _remember(ts, "snap_elements")
-        cur = set(ts.snap_elements)
+        cur = set() if snap_none(scene) else set(ts.snap_elements)
         cur ^= {self.element}
-        if not cur:
-            cur = {"INCREMENT"}
-        ts.snap_elements = cur
+        if cur:
+            if snap_none(scene):
+                del scene[NONE_KEY]
+            ts.snap_elements = cur
+        else:                                   # the last one unticked: nothing to snap to, so snapping goes off.
+            scene[NONE_KEY] = True              # Blender needs one element; Grid stays underneath, shown unticked
+            ts.snap_elements = {"INCREMENT"}
+            _set(ts, "use_snap", False)
         if self.element == "INCREMENT" and "INCREMENT" in cur:
             _set(ts, "use_snap_grid_absolute", True)
+        _reopen(self, "BLENDA4D_MT_tb_snap")
         return {"FINISHED"}
 
 
@@ -114,15 +145,16 @@ class BLENDA4D_MT_tb_snap(bpy.types.Menu):
         ts = context.tool_settings
         have = _snap_elements()
         layout = self.layout
-        layout.operator("blenda4d.tb_snap", text="Enable Snapping", icon="CHECKBOX_HLT" if ts.use_snap else "CHECKBOX_DEHLT")
+        layout.operator("blenda4d.tb_snap", text="Enable Snapping", icon="CHECKBOX_HLT" if ts.use_snap else "CHECKBOX_DEHLT").reopen = True
         layout.separator()
         for label, el in SNAP_ITEMS:
             if el == "FACE" and el not in have:
                 el = "FACE_PROJECT" if "FACE_PROJECT" in have else el
-            on = (ts.snap_target == "CLOSEST") if el == "CLOSEST" else (el in ts.snap_elements)
+            on = (ts.snap_target == "CLOSEST") if el == "CLOSEST" else (el in ts.snap_elements and not snap_none(context.scene))
             row = layout.row()
             row.enabled = el == "CLOSEST" or el in have
-            row.operator("blenda4d.tb_snap_to", text=label, icon="CHECKBOX_HLT" if on else "CHECKBOX_DEHLT").element = el
+            op = row.operator("blenda4d.tb_snap_to", text=label, icon="CHECKBOX_HLT" if on else "CHECKBOX_DEHLT")
+            op.element, op.reopen = el, True
 
 
 # --- 3 Workplane (the 3D cursor) ------------------------------------------------------------------------------------
@@ -132,8 +164,14 @@ class BLENDA4D_OT_tb_workplane(bpy.types.Operator):
     bl_description = ("Workplane (the 3D Cursor in Blender): move, rotate and scale along the workplane and around it. "
                       "Press and hold to place the workplane")
     bl_options = {"UNDO"}
+    reopen: bpy.props.BoolProperty(options={"SKIP_SAVE", "HIDDEN"})
 
     def execute(self, context):
+        self._toggle(context)
+        _reopen(self, "BLENDA4D_MT_tb_workplane")
+        return {"FINISHED"}
+
+    def _toggle(self, context):
         scene = context.scene
         ts = scene.tool_settings
         slot = scene.transform_orientation_slots[0]
@@ -149,7 +187,6 @@ class BLENDA4D_OT_tb_workplane(bpy.types.Operator):
                 ts.transform_pivot_point = pivot
             except TypeError:
                 pass
-        return {"FINISHED"}
 
 
 # shown axis -> the Blender axis that is the workplane's normal (Blenda shows Y up: shown Y = Blender Z)
@@ -220,7 +257,7 @@ class BLENDA4D_MT_tb_workplane(bpy.types.Menu):
     def draw(self, context):
         layout = self.layout
         layout.operator("blenda4d.tb_workplane", text="Workplane Mode",
-                        icon="CHECKBOX_HLT" if _state["workplane"] is not None else "CHECKBOX_DEHLT")
+                        icon="CHECKBOX_HLT" if _state["workplane"] is not None else "CHECKBOX_DEHLT").reopen = True
         layout.separator()
         for how, label, icon in (("PLANAR", "Planar", "VIEW_PERSPECTIVE"), ("CAMERA", "Camera", "VIEW_CAMERA"),
                                  ("X", "Locked X", "AXIS_SIDE"), ("Y", "Locked Y", "AXIS_TOP"), ("Z", "Locked Z", "AXIS_FRONT")):
@@ -258,6 +295,7 @@ class BLENDA4D_OT_tb_symmetry(bpy.types.Operator):
     bl_description = "Symmetry (Mesh Symmetry in Blender): edits on one side of the active mesh are made on the other side too"
     bl_options = {"UNDO"}
     axis: bpy.props.StringProperty(default="X")
+    reopen: bpy.props.BoolProperty(options={"SKIP_SAVE", "HIDDEN"})
 
     @classmethod
     def poll(cls, context):
@@ -267,6 +305,7 @@ class BLENDA4D_OT_tb_symmetry(bpy.types.Operator):
         me = context.active_object.data
         attr = _MIRROR.get(self.axis, "use_mirror_x")
         setattr(me, attr, not getattr(me, attr))
+        _reopen(self, "BLENDA4D_MT_tb_symmetry")
         return {"FINISHED"}
 
 
@@ -280,7 +319,8 @@ class BLENDA4D_MT_tb_symmetry(bpy.types.Menu):
         me = ob.data if ob is not None and ob.type == "MESH" else None
         for a in ("X", "Y", "Z"):
             on = bool(me) and getattr(me, _MIRROR[a])
-            self.layout.operator("blenda4d.tb_symmetry", text=a, icon="CHECKBOX_HLT" if on else "CHECKBOX_DEHLT").axis = a
+            op = self.layout.operator("blenda4d.tb_symmetry", text=a, icon="CHECKBOX_HLT" if on else "CHECKBOX_DEHLT")
+            op.axis, op.reopen = a, True
 
 
 def symmetry_on(context):
