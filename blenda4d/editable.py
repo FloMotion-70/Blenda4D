@@ -152,6 +152,88 @@ def _copy_polygons(ob):
     return True
 
 
+def tops(objs):
+    """The objects of the set that have no ancestor in it (the tops of the selected branches)."""
+    ids = set(objs)
+    out = []
+    for o in objs:
+        p = o.parent
+        while p is not None and p not in ids:
+            p = p.parent
+        if p is None:
+            out.append(o)
+    return out
+
+
+def branches(objs):
+    """The selected objects with everything under them, nothing above (C4D)."""
+    out = []
+    for t in tops(objs):
+        for o in [t] + list(t.children_recursive):
+            if o not in out:
+                out.append(o)
+    return out
+
+
+def _buffer_path():
+    import os
+    return os.path.join(os.path.dirname(bpy.app.tempdir.rstrip("/\\")), "copybuffer.blend")
+
+
+def copy_objects(objs):
+    """Write the branches to Blender's copy buffer (Paste in any Blender reads it), as copies whose tops hang free in
+    the world: Blender's own Copy also takes the parents above, and loses nothing under them only if they are
+    selected too."""
+    objs = branches(objs)
+    if not objs:
+        return False
+    twin = {}
+    for o in objs:
+        twin[o] = o.copy()
+    for o, c in twin.items():
+        if o.parent in twin:
+            c.parent = twin[o.parent]
+        else:
+            c.parent = None
+            c.matrix_world = o.matrix_world.copy()
+    try:
+        bpy.data.libraries.write(_buffer_path(), set(twin.values()), fake_user=False, compress=False)
+    finally:
+        bpy.data.batch_remove(list(twin.values()))
+    return True
+
+
+def delete_branches(context, objs):
+    """Delete the objects with everything under them (C4D). The number deleted."""
+    gone = branches(objs)
+    if not gone:
+        return 0
+    if context.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    n = len(gone)
+    bpy.data.batch_remove(gone)
+    return n
+
+
+class BLENDA4D_OT_delete(bpy.types.Operator):
+    """Delete the selected objects and everything under them"""
+    bl_idname = "blenda4d.delete"
+    bl_label = "Delete"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.selected_objects) or any(o.select_get() for o in context.view_layer.objects)
+
+    def execute(self, context):
+        sel = [o for o in context.view_layer.objects if o.select_get()]
+        if not delete_branches(context, sel):
+            return {"CANCELLED"}
+        for a in context.screen.areas if context.screen else ():
+            a.tag_redraw()
+        return {"FINISHED"}
+
+
 class BLENDA4D_OT_copy(bpy.types.Operator):
     """Copy: the selected polygons in Edit Mode, the selected objects otherwise"""
     bl_idname = "blenda4d.copy"
@@ -169,7 +251,11 @@ class BLENDA4D_OT_copy(bpy.types.Operator):
             self.report({"INFO"}, "Polygons copied")
             return {"FINISHED"}
         _clip["kind"] = "OBJECTS"
-        return bpy.ops.view3d.copybuffer()
+        sel = [o for o in context.view_layer.objects if o.select_get()]
+        if not copy_objects(sel):
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Copied {len(branches(sel))} object(s)")
+        return {"FINISHED"}
 
 
 class BLENDA4D_OT_paste(bpy.types.Operator):
@@ -188,7 +274,10 @@ class BLENDA4D_OT_paste(bpy.types.Operator):
         if not polys:
             if context.mode != "OBJECT":
                 return {"CANCELLED"}
-            return bpy.ops.view3d.pastebuffer()
+            res = bpy.ops.view3d.pastebuffer()
+            for o in context.selected_objects:                 # Cube.001 -> Cube.1, as Blenda names copies
+                primitives.tidy_name(o)
+            return res
         if context.mode == "EDIT_MESH":                     # into the object being edited, where they were
             import bmesh
             ob = context.edit_object
@@ -289,7 +378,7 @@ class BLENDA4D_OT_m_keys(bpy.types.Operator):
         return {"FINISHED"}
 
 
-classes = (BLENDA4D_OT_make_editable, BLENDA4D_OT_copy_for_drag, BLENDA4D_OT_m_keys, BLENDA4D_OT_edge_to_spline, BLENDA4D_OT_copy, BLENDA4D_OT_paste, BLENDA4D_OT_move_along_normal)
+classes = (BLENDA4D_OT_make_editable, BLENDA4D_OT_copy_for_drag, BLENDA4D_OT_m_keys, BLENDA4D_OT_edge_to_spline, BLENDA4D_OT_copy, BLENDA4D_OT_paste, BLENDA4D_OT_delete, BLENDA4D_OT_move_along_normal)
 
 
 def register():

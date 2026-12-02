@@ -45,8 +45,8 @@ def type_icon_kw(ob):
 # --- manager menus ------------------------------------------------------------------------------------------------
 I = menus.item
 OM_MENUS = [menus.simple_menu("File", [I("Merge Objects...", "wm.append", "APPEND_BLEND"), I("Save Selected Objects As...")], "om"),
-            menus.simple_menu("Edit", [I("Undo", "ed.undo"), I("Redo", "ed.redo"), menus.SEP, I("Rename...", "blenda4d.om_rename"), I("Copy", "view3d.copybuffer"),
-                                        I("Paste", "view3d.pastebuffer"), I("Delete", "object.delete"), menus.SEP,
+            menus.simple_menu("Edit", [I("Undo", "ed.undo"), I("Redo", "ed.redo"), menus.SEP, I("Rename...", "blenda4d.om_rename"), I("Copy", "blenda4d.copy"),
+                                        I("Paste", "blenda4d.paste"), I("Delete", "blenda4d.delete"), menus.SEP,
                                         I("Select All", "object.select_all", action="SELECT"), I("Deselect All", "object.select_all", action="DESELECT")], "om"),
             menus.simple_menu("View", [I("Expand All", "blenda4d.om_expand", open=True), I("Collapse All", "blenda4d.om_expand", open=False)], "om"),
             menus.simple_menu("Object", [I("Group Objects", "blenda4d.group", "OUTLINER_OB_EMPTY"),
@@ -213,10 +213,13 @@ class BLENDA4D_OT_om_delete(bpy.types.Operator):
             for a in context.screen.areas:
                 a.tag_redraw()
             return {"FINISHED"}
-        if context.mode != "OBJECT":
-            bpy.ops.object.mode_set(mode="OBJECT")
         context.window_manager.b4d_am_subject = ""
-        return bpy.ops.object.delete(confirm=False)
+        from . import editable                            # the objects and everything under them (C4D)
+        if not editable.delete_branches(context, [o for o in context.view_layer.objects if o.select_get()]):
+            return {"CANCELLED"}
+        for a in context.screen.areas:
+            a.tag_redraw()
+        return {"FINISHED"}
 
 
 class BLENDA4D_OT_om_fold(bpy.types.Operator):
@@ -2501,6 +2504,9 @@ def _add_keymap():
         _keymaps.append((vkm, vkm.keymap_items.new("blenda4d.drag_copy", key, "PRESS", any=True)))
     for key in ("DEL", "BACK_SPACE"):                      # Delete and Backspace delete the selection (issue #2)
         _keymaps.append((km, km.keymap_items.new("blenda4d.om_delete", key, "PRESS")))
+    for mod in ("ctrl", "oskey"):                          # Cmd/Ctrl+C and V copy and paste objects (GH #41)
+        _keymaps.append((km, km.keymap_items.new("blenda4d.copy", "C", "PRESS", **{mod: True})))
+        _keymaps.append((km, km.keymap_items.new("blenda4d.paste", "V", "PRESS", **{mod: True})))
 
 
 def unregister():

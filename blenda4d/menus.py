@@ -144,7 +144,7 @@ MAIN = {
     "Edit": [item("Undo", "ed.undo", "LOOP_BACK"), item("Redo", "ed.redo", "LOOP_FORWARDS"),
              item("Undo History...", "ed.undo_history"), SEP,
              item("Copy", "blenda4d.copy", "COPYDOWN"), item("Paste", "blenda4d.paste", "PASTEDOWN"),
-             item("Delete", "object.delete", "X"), SEP,
+             item("Delete", "blenda4d.delete", "X"), SEP,
              item("Select All", "object.select_all", action="SELECT"), item("Deselect All", "object.select_all", action="DESELECT"),
              SEP, item("Preferences...", "screen.userpref_show", "PREFERENCES")],
     "Create": [item("Cube", "blenda4d.add_primitive", "MESH_CUBE", kind="cube"), item("Sphere", "blenda4d.add_primitive", "MESH_UVSPHERE", kind="sphere"),
