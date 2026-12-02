@@ -36,12 +36,11 @@ def _mod_owner(ob, m):
     d = deformers._owner(m)
     if d:
         return d
-    if m.name in (generators.SUB_MOD, generators.SUB_PRE):
-        return generators.generator_of(ob, "subdivision")
-    if m.name == generators.RED_MOD:
-        return generators.generator_of(ob, "reduce")
-    if m.name in (generators.RM_MOD, generators.RM_SMOOTH):
-        return generators.generator_of(ob, "remesh")
+    g = generators.mod_owner(ob, m.name)
+    if g is not None:
+        return g
+    if m.name == generators.SUB_PHONG:
+        return generators.generator_of(ob, "subdivision") or ob
     return ob
 
 

@@ -90,7 +90,7 @@ def _kid_meshes(gen):
     dg = bpy.context.evaluated_depsgraph_get()
     inv = gen.matrix_world.inverted()
     out = []
-    for c in g.kids_of(gen):
+    for c in g.inputs_of(gen):
         if c.type not in ("MESH", "CURVE", "SURFACE", "META", "FONT"):
             continue
         ev = c.evaluated_get(dg)
@@ -105,12 +105,35 @@ def _kid_meshes(gen):
     return out
 
 
+def _mods_signature(ob):
+    """The settings of ob's modifiers: a primitive's Fillet or a deformer changes the shape without touching its
+    mesh (GH #52). Read from the settings, never by evaluating the scene, which may rebuild this generator mid-build."""
+    out = []
+    for m in ob.modifiers:
+        out.append((m.name, m.type, m.show_viewport))
+        if m.type == "NODES" and m.node_group is not None:
+            from .primitives import input_slot
+            out.append(m.node_group.name)
+            for it in m.node_group.interface.items_tree:
+                if it.item_type != "SOCKET" or it.in_out != "INPUT" or it.socket_type == "NodeSocketGeometry":
+                    continue
+                try:
+                    v = getattr(*input_slot(m, it.identifier))
+                except Exception:
+                    continue
+                out.append((it.name, tuple(v) if hasattr(v, "__len__") and not isinstance(v, str) else getattr(v, "name", v)))
+        else:
+            out.append(tuple(getattr(m, a, None) for a in ("levels", "ratio", "voxel_size", "iterations", "strength", "factor")))
+    return repr(out)
+
+
 def signature(gen):
     from . import generators as g
     h = hashlib.md5()
-    for c in g.kids_of(gen):
+    for c in g.inputs_of(gen):
         h.update(c.name.encode())
         h.update(repr([round(x, 5) for row in (gen.matrix_world.inverted() @ c.matrix_world) for x in row]).encode())
+        h.update(_mods_signature(c).encode())
         if c.type == "MESH":
             me = c.data
             h.update(f"{len(me.vertices)}:{len(me.polygons)}".encode())

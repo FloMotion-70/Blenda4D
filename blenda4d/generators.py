@@ -79,18 +79,42 @@ def kids_of(gen):
     return sorted((c for c in gen.children if not c.get("b4d_internal")), key=om_key)
 
 
-def generator_of(ob, want):
-    """The nearest modifier generator of kind `want` above ob. A node generator that hides its children stops the
-    search: its own result gets the modifier instead (otherwise it would be applied twice)."""
+def chain_of(ob):
+    """The modifier generators above ob, nearest first. Each one adds its own modifier, so they stack as in C4D. A
+    switched-on node generator that hides its children stops the search: its own result gets the modifiers above it
+    instead (otherwise they would be applied twice)."""
+    out = []
     p = ob.parent
     while p is not None:
         k = p.get("b4d_type")
-        if k == want:
-            return p
-        if k in NODE_KINDS and gn.KINDS[k][3]:
-            return None
+        if k in MOD_KINDS:
+            out.append(p)
+        elif k in NODE_KINDS and gn.KINDS[k][3] and enabled(p):
+            break
         p = p.parent
-    return None
+    return out
+
+
+def generator_of(ob, want):
+    """The nearest modifier generator of kind `want` above ob (see chain_of)."""
+    return next((g for g in chain_of(ob) if g.get("b4d_type") == want), None)
+
+
+def read_through(kids):
+    """What a node generator reads from its children: a modifier generator (an empty) or a switched-off node
+    generator hands over the objects under it, as in C4D, where Array over Subdivision Surface over a cube copies
+    the smoothed cube. Deformers are left out."""
+    from .deformers import is_deformer
+    out = []
+    for c in kids:
+        k = c.get("b4d_type")
+        if is_deformer(c):                        # it deforms the objects beside it; it is not one of them (GH #51)
+            continue
+        if (c.type == "EMPTY" and k in MOD_KINDS) or (k in NODE_KINDS and not enabled(c)):
+            out += read_through(kids_of(c))
+        else:
+            out.append(c)
+    return out
 
 
 # --- creation ----------------------------------------------------------------------------------------------------
@@ -208,7 +232,7 @@ def inputs_of(gen):
     k = gen.get("b4d_type")
     if k == "connect":
         return connect_members(gen)
-    kids = kids_of(gen)
+    kids = read_through(kids_of(gen))
     if k == "sweep" and len(kids) >= 2 and kids[0].type == kids[1].type == "CURVE" and not _closed(kids[0]) and _closed(kids[1]):
         kids[0], kids[1] = kids[1], kids[0]          # the closed spline is the shape, the open one the path, whatever their names
     return kids
@@ -437,68 +461,110 @@ def _isoparms():
     return bool(scene and scene.get("b4d_isoparms"))
 
 
-def sync_subdivision(ob):
-    gen = generator_of(ob, "subdivision")
-    if gen is None:
-        return _drop(ob, SUB_PRE, SUB_MOD, SUB_PHONG)
+BASES = {"subdivision": (SUB_PRE, SUB_MOD), "reduce": (RED_MOD,), "remesh": (RM_MOD, RM_SMOOTH)}
+
+
+def _is_ours(name):
+    for bases in BASES.values():
+        for b in bases:
+            if name == b or (name.startswith(b + " ") and name[len(b) + 1:].isdigit()):
+                return True
+    return False
+
+
+def stack_of(ob):
+    """[(generator, name suffix)] for the modifier generators acting on ob, innermost first. The outermost of each
+    kind keeps the plain modifier names (files from before stacking keep working); the ones inside it get " 2",
+    " 3"... counted from the outside."""
+    seen = {}
+    out = []
+    for g in reversed(chain_of(ob)):
+        k = g["b4d_type"]
+        seen[k] = seen.get(k, 0) + 1
+        out.append((g, "" if seen[k] == 1 else f" {seen[k]}"))
+    return out[::-1]
+
+
+def mod_owner(ob, name):
+    """The generator a Blenda generator modifier on ob comes from, or None."""
+    for g, sfx in stack_of(ob):
+        if name in [b + sfx for b in BASES[g["b4d_type"]]]:
+            return g
+    return None
+
+
+def sync_subdivision(ob, gen, sfx):
     on = enabled(gen)
-    pre = ob.modifiers.get(SUB_PRE)
+    names = []
     if gen.b4d_sub_pre > 0:
-        if pre is None:
-            pre = ob.modifiers.new(SUB_PRE, "SUBSURF")
-            main = ob.modifiers.get(SUB_MOD)
-            if main is not None:
-                ob.modifiers.move(len(ob.modifiers) - 1, list(ob.modifiers).index(main))
-        _apply(pre, {"subdivision_type": "SIMPLE", "levels": gen.b4d_sub_pre, "render_levels": gen.b4d_sub_pre,
-                     "show_viewport": on, "show_render": on})
-    elif pre is not None:
-        ob.modifiers.remove(pre)
-    _apply(_ensure(ob, SUB_MOD, "SUBSURF"), {
+        _apply(_ensure(ob, SUB_PRE + sfx, "SUBSURF"), {"subdivision_type": "SIMPLE", "levels": gen.b4d_sub_pre,
+                                                       "render_levels": gen.b4d_sub_pre, "show_viewport": on, "show_render": on})
+        names.append(SUB_PRE + sfx)
+    _apply(_ensure(ob, SUB_MOD + sfx, "SUBSURF"), {
         "subdivision_type": gen.b4d_sub_type, "levels": gen.b4d_sub_view, "render_levels": gen.b4d_sub_render,
         "uv_smooth": gen.b4d_sub_uv, "boundary_smooth": gen.b4d_sub_boundary, "use_creases": gen.b4d_sub_creases,
         "show_only_control_edges": _isoparms(), "show_viewport": on, "show_render": on})
-    _sync_sub_phong(ob, on)
+    names.append(SUB_MOD + sfx)
+    if not sfx and SUB_PHONG in ob.modifiers:
+        names.append(SUB_PHONG)
+    return names
 
 
-def sync_reduce(ob):
-    gen = generator_of(ob, "reduce")
-    if gen is None:
-        return _drop(ob, RED_MOD)
+def sync_reduce(ob, gen, sfx):
     on = enabled(gen)
-    m = _ensure(ob, RED_MOD, "DECIMATE")
-    _apply(m, {"decimate_type": "COLLAPSE", "ratio": max(0.0, 1.0 - gen.b4d_red_strength / 100.0),
-               "use_collapse_triangulate": gen.b4d_red_triangulate, "use_symmetry": gen.b4d_red_symmetry,
-               "symmetry_axis": gen.b4d_red_axis, "show_viewport": on, "show_render": on})
+    _apply(_ensure(ob, RED_MOD + sfx, "DECIMATE"), {
+        "decimate_type": "COLLAPSE", "ratio": max(0.0, 1.0 - gen.b4d_red_strength / 100.0),
+        "use_collapse_triangulate": gen.b4d_red_triangulate, "use_symmetry": gen.b4d_red_symmetry,
+        "symmetry_axis": gen.b4d_red_axis, "show_viewport": on, "show_render": on})
+    return [RED_MOD + sfx]
 
 
-def sync_remesh(ob):
-    gen = generator_of(ob, "remesh")
-    if gen is None:
-        return _drop(ob, RM_MOD, RM_SMOOTH)
+def sync_remesh(ob, gen, sfx):
     on = enabled(gen)
     size = max(ob.dimensions) if max(ob.dimensions) > 0 else 1.0
     if gen.b4d_rm_target == "COUNT":            # n polygons over a surface ~ size / sqrt(n) per block
         voxel = size / max(2.0, float(max(1, gen.b4d_rm_count)) ** 0.5)
     else:                                       # Density 100 % ~ 20 blocks across the object
         voxel = size / max(2.0, 20.0 * gen.b4d_rm_density / 100.0)
-    _apply(_ensure(ob, RM_MOD, "REMESH"), {"mode": "VOXEL", "voxel_size": max(0.005, voxel), "use_smooth_shade": False,
-                                           "show_viewport": on, "show_render": on})
+    _apply(_ensure(ob, RM_MOD + sfx, "REMESH"), {"mode": "VOXEL", "voxel_size": max(0.005, voxel), "use_smooth_shade": False,
+                                                 "show_viewport": on, "show_render": on})
     if gen.b4d_rm_smooth > 0:
-        _apply(_ensure(ob, RM_SMOOTH, "SMOOTH"), {"iterations": gen.b4d_rm_smooth, "factor": 0.5, "show_viewport": on, "show_render": on})
-    else:
-        _drop(ob, RM_SMOOTH)
+        _apply(_ensure(ob, RM_SMOOTH + sfx, "SMOOTH"), {"iterations": gen.b4d_rm_smooth, "factor": 0.5,
+                                                         "show_viewport": on, "show_render": on})
+        return [RM_MOD + sfx, RM_SMOOTH + sfx]
+    return [RM_MOD + sfx]
+
+
+SYNC = {"subdivision": sync_subdivision, "reduce": sync_reduce, "remesh": sync_remesh}
+
+
+def sync_stack(ob):
+    """Give ob one set of modifiers per generator above it, in hierarchy order (innermost first) after its own
+    modifiers and deformers; drop the ones no generator wants any more."""
+    stack = stack_of(ob)
+    want = []
+    for g, sfx in stack:
+        want += SYNC[g["b4d_type"]](ob, g, sfx)
+    keep = set(want)
+    for m in list(ob.modifiers):
+        if (_is_ours(m.name) or m.name == SUB_PHONG) and m.name not in keep:
+            ob.modifiers.remove(m)
+    order = [m.name for m in ob.modifiers if m.name not in keep] + want
+    for i, name in enumerate(order):
+        j = ob.modifiers.find(name)
+        if j != i:
+            ob.modifiers.move(j, i)
+    outer_sub = next((g for g, sfx in stack if sfx == "" and g["b4d_type"] == "subdivision"), None)
+    if outer_sub is not None:
+        _sync_sub_phong(ob, enabled(outer_sub))
 
 
 def sync_modifiers(scene):
     for ob in scene.objects:
         if ob.type != "MESH":
             continue
-        if generator_of(ob, "subdivision") is not None or SUB_MOD in ob.modifiers or SUB_PRE in ob.modifiers or SUB_PHONG in ob.modifiers:
-            sync_subdivision(ob)
-        if generator_of(ob, "reduce") is not None or RED_MOD in ob.modifiers:
-            sync_reduce(ob)
-        if generator_of(ob, "remesh") is not None or RM_MOD in ob.modifiers or RM_SMOOTH in ob.modifiers:
-            sync_remesh(ob)
+        if chain_of(ob) or any(_is_ours(m.name) or m.name == SUB_PHONG for m in ob.modifiers):
+            sync_stack(ob)
 
 
 # --- sync ------------------------------------------------------------------------------------------------------

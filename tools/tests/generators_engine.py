@@ -371,6 +371,39 @@ def t_nested():
     check(G.SUB_MOD in sym.modifiers and G.SUB_MOD not in k.modifiers, "nested: smoothed in the wrong place")
 
 
+def t_stacked():
+    """Generators stack as in C4D (GH #43, #49): each Subdivision Surface adds its own, in hierarchy order, and a node
+    generator reads through a modifier generator or a switched-off generator under it."""
+    k = cube("Box")
+    inner = make("subdivision", [k])
+    outer = make("subdivision", [inner])
+    check(list(outer.children) == [inner] and k.parent == inner, "stacked: hierarchy not Sub > Sub > Box")
+    s = sig(k)
+    names = [m.name for m in k.modifiers]
+    check(names == [G.SUB_MOD + " 2", G.SUB_MOD, G.SUB_PHONG] or names == [G.SUB_MOD + " 2", G.SUB_MOD], f"stacked: modifiers {names}")
+    check(s[1] == 6 * 4 ** 4, f"stacked: two level 2 Subdivision Surfaces gave {s[1]} polygons")
+    outer["_b4d_enabled"] = False
+    check(sig(k)[1] == 6 * 4 ** 2, "stacked: switching the outer one off left it on")
+    outer["_b4d_enabled"] = True
+    red = make("reduce", [outer])
+    update()
+    names = [m.name for m in k.modifiers if m.name != G.SUB_PHONG]
+    check(names == [G.SUB_MOD + " 2", G.SUB_MOD, G.RED_MOD], f"stacked: Reduce not after the smoothing {names}")
+    clear()
+    k = cube("Box")
+    arr_in = make("array", [k])
+    sub = make("subdivision", [arr_in])
+    arr_out = make("array", [sub])
+    one = sig(arr_in)[0]
+    s = sig(arr_out)
+    check(G.SUB_MOD in arr_in.modifiers and G.SUB_MOD not in k.modifiers, "stacked: Subdivision on the wrong object")
+    check(s[0] > one, f"stacked: the top Array read nothing through the Subdivision ({s[0]} points, inner {one})")
+    arr_in["_b4d_enabled"] = False
+    update()
+    s = sig(arr_out)
+    check(s[0] > 0 and G.SUB_MOD in k.modifiers, f"stacked: inner Array off stopped the whole stack ({s[0]} points)")
+
+
 def t_spline_kids():
     """Blenda's own spline objects (splines.py) work as children, when that module is present."""
     try:
@@ -417,7 +450,7 @@ def t_rebuild_keeps_settings():
 for n, f in [("extrude", t_extrude), ("lathe", t_lathe), ("sweep", t_sweep), ("loft", t_loft), ("symmetry", t_symmetry),
              ("array", t_array), ("instance", t_instance), ("connect", t_connect), ("boolean", t_boolean), ("metaball", t_metaball),
              ("subdivision", t_subdivision), ("reduce", t_reduce), ("remesh", t_remesh), ("nested", t_nested),
-             ("spline kids", t_spline_kids), ("rebuild", t_rebuild_keeps_settings)]:
+             ("stacked", t_stacked), ("spline kids", t_spline_kids), ("rebuild", t_rebuild_keeps_settings)]:
     case(n, f)
 
 G.unregister()
