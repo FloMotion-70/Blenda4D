@@ -304,12 +304,12 @@ class BLENDA4D_PG_mat_tag(bpy.types.PropertyGroup):
                                  description="Repeat the texture across the surface; off shows it once and the texture reads black around it")
     seamless: bpy.props.BoolProperty(name="Seamless", default=False, update=_changed,
                                      description="Hide the repeats: the image is laid in randomly turned, softly blended patches")
-    offset_u: _pct("Offset U", 0.0, "Move the texture sideways, in percent of its width", soft=(-100.0, 100.0))
-    offset_v: _pct("Offset V", 0.0, "Move the texture up or down, in percent of its height", soft=(-100.0, 100.0))
+    offset_u: _pct("Offset U", 0.0, "Move the texture sideways, in percent of its width", soft=(0.0, 100.0))
+    offset_v: _pct("Offset V", 0.0, "Move the texture up or down, in percent of its height", soft=(0.0, 100.0))
     length_u: _pct("Length U", 100.0, "How wide one copy of the texture is, in percent of the surface: 50 % fits two across",
-                   lo=0.01, soft=(1.0, 200.0))
+                   lo=0.01, soft=(0.0, 100.0))
     length_v: _pct("Length V", 100.0, "How tall one copy of the texture is, in percent of the surface: 50 % fits two",
-                   lo=0.01, soft=(1.0, 200.0))
+                   lo=0.01, soft=(0.0, 100.0))
     tiles_u: bpy.props.FloatProperty(name="Tiles U", get=_tiles_get("u"), set=_tiles_set("u"), min=0.01, soft_max=100.0,
                                      description="How many copies fit across: the same setting as Length U, counted")
     tiles_v: bpy.props.FloatProperty(name="Tiles V", get=_tiles_get("v"), set=_tiles_set("v"), min=0.01, soft_max=100.0,
@@ -433,27 +433,30 @@ def page_basic(col, ob, index, tag):
 
 
 def page_tag(col, ob, index, tag):
-    col.prop(tag, "tile")
-    col.prop(tag, "seamless")
+    slot = ob.material_slots[index]
+    col.prop(slot, "material", text="Material")
+    col.prop(tag, "projection")
+    col.separator()
+    col.row(heading="Tile").prop(tag, "tile", text="")         # label on the left, box in the value column
+    col.row(heading="Seamless").prop(tag, "seamless", text="")
     if tag.seamless:
         sub = col.column(align=True)
         for p in HEX_ROWS:
             sub.prop(tag, p)
     col.separator()
     sub = col.column(align=True)
-    sub.prop(tag, "offset_u")
-    sub.prop(tag, "offset_v")
+    sub.prop(tag, "offset_u", slider=True)
+    sub.prop(tag, "offset_v", slider=True)
     col.separator()
     sub = col.column(align=True)
-    sub.prop(tag, "length_u")
-    sub.prop(tag, "length_v")
+    sub.prop(tag, "length_u", slider=True)
+    sub.prop(tag, "length_v", slider=True)
     sub = col.column(align=True)
     sub.prop(tag, "tiles_u")
     sub.prop(tag, "tiles_v")
 
 
 def page_coord(col, ob, index, tag):
-    col.prop(tag, "projection")
     sub = col.column()
     sub.active = tag.projection != "UV"
     sub.prop(tag, "position")
