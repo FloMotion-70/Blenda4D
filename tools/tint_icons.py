@@ -60,6 +60,11 @@ TOOLS = {"ops.curve.pen": "spline_tools", "ops.curve.draw": "spline_tools", "ops
          "ops.mesh.polybuild_hover": "mesh_tools", "ops.mesh.loopcut_slide": "mesh_tools"}
 TOOL_ACCENT = (117, 255, 175)      # the accent colour Blender's tool icons use
 
+# the Render Queue's toolbar (render_queue.py): Start in green, Remove in red
+QUEUE = {"play": ("play", "#6fd36a"), "x": ("panel_close", "#e0605f")}     # name: (Blender's SVG, colour)
+QUEUE["done"] = ("checkmark", "#6fd36a")                                      # the Render Queue's finished job
+QUEUE_DOTS = {"rendering": "#f2c744", "failed": "#e2463b", "waiting": "#8c8c8c"}   # its other results, as plain dots
+
 # the Modeling tab's commands (modeltools.py): Blender icons in the "model" colour
 MODEL = ("snap_face", "linked", "automerge_on", "automerge_off", "fullscreen_exit", "mod_subsurf", "mod_decim", "mod_triangulate", "mesh_grid")
 
@@ -212,6 +217,10 @@ def dots_svg(top, bottom):
             f'<circle cx="8" cy="4.6" r="2.4" fill="{top}"/><circle cx="8" cy="11.4" r="2.4" fill="{bottom}"/></svg>')
 
 
+def queue_dot_svg(colour):
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.2" fill="{colour}"/></svg>'
+
+
 KEEP = {"phong__om.png"}             # drawn by hand (the Object Manager's Phong tag, from the private kit's own icons): kept as is
 
 
@@ -259,6 +268,18 @@ def main():
     for own, svg in OWN.items():
         rasterise(svg.replace("{c}", COLOURS[own.partition("__")[2]]), os.path.join(OUT, own + ".png"), args.size)
         made.add(own + ".png")
+    for icon, (source, colour) in QUEUE.items():
+        svg = svg_source(source)
+        if svg is None:
+            missing.append(icon)
+            continue
+        name = f"{icon}__queue.png"
+        rasterise(tint_svg(svg, colour), os.path.join(OUT, name), args.size)
+        made.add(name)
+    for state, colour in QUEUE_DOTS.items():
+        name = f"{state}__queue.png"
+        rasterise(queue_dot_svg(colour), os.path.join(OUT, name), args.size)
+        made.add(name)
     for axis in AXIS:
         name = f"axis_{axis}__axis.png"
         rasterise(letter_svg(axis), os.path.join(OUT, name), args.size)

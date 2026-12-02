@@ -8,6 +8,9 @@ These are Blender's own interface icons, recoloured for Blenda 4D's colour hiera
   their accent colour changed.
 - `axis_*__axis.png`: the X, Y and Z letters, drawn for Blenda 4D.
 - `dots_*__om.png`: the Object Manager's stacked visibility dots (viewport above, render below), drawn for Blenda 4D.
+- `play__queue.png`, `x__queue.png`: Blender's play and close icons, green and red for the Render Queue's Start
+  and Remove buttons; `done__queue.png`, Blender's check mark in green, and `rendering__queue.png`,
+  `failed__queue.png`, `waiting__queue.png`, plain dots drawn by the script, for the queue's Status column.
 - `phong__om.png`: the Object Manager's Phong tag, drawn for Blenda 4D.
 
 Blender is free software under the GNU General Public License (see Blender's `COPYING`); these recoloured copies are
