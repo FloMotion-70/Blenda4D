@@ -1130,8 +1130,8 @@ class BLENDA4D_PT_objects(roles.RolePanel, bpy.types.Panel):
     def _row(self, col, ob, depth, tag_room=0, split=0.6):
         sp = col.split(factor=split, align=True)          # name side | a fixed-width status side: a long name or a
         row = sp.row(align=True)                          # larger Size never squeezes the dots and checks together
-        if depth:
-            row.separator(factor=1.6 * depth)
+        for _ in range(depth):                            # one spacer per level: a single wide one made Blender
+            row.separator(factor=1.6)                     # add height to deep rows, pushing icons out of them (GH #50)
         if ob.children:                                   # the fold box is drawn over this button (_draw_rows)
             row.operator("blenda4d.om_fold", text="", icon="BLANK1", emboss=False).name = ob.name
         else:
