@@ -32,6 +32,11 @@ PROJECTIONS = (("UV", "UV Mapping", "Use the object's own UV map", 0),
                ("CYLINDRICAL", "Cylindrical", "Wrap the texture around a tube standing on the tag's Z axis", 3),
                ("CUBIC", "Cubic", "Project from six sides; each face takes the side it faces most", 4))
 CODE = {p[0]: p[3] for p in PROJECTIONS}
+SIDE_ITEMS = (("BOTH", "Both", "Show the material on both sides of every face", 0),
+              ("FRONT", "Front", "Show the material only where you look at the front of a face", 1),
+              ("BACK", "Back", "Show the material only where you look at the back of a face", 2))
+SIDES = {p[0]: p[3] for p in SIDE_ITEMS}
+BUMP_NODES = {"BUMP", "NORMAL_MAP", "DISPLACEMENT", "VECTOR_DISPLACEMENT"}
 
 # textures laid on the surface follow the tag; noise-like textures follow it only in 1D or 2D, in 3D / 4D they fill space
 FLAT_TEXTURES = {"TEX_IMAGE", "TEX_CHECKER", "TEX_BRICK", "TEX_GRADIENT", "TEX_WAVE", "TEX_MAGIC"}
@@ -70,7 +75,8 @@ def _push(ob, index):
     p = prefix(mat)
     ob[p + "_a"] = [t.offset_u * 0.01, t.offset_v * 0.01, 0.0 if t.tile else 1.0]
     ob[p + "_b"] = [100.0 / max(t.length_u, 1e-3) - 1.0, 100.0 / max(t.length_v, 1e-3) - 1.0, 0.0]
-    ob[p + "_c"] = [float(CODE[t.projection]), 0.0, 0.0]
+    ob[p + "_c"] = [float(CODE[t.projection]), 0.0 if t.use_uvw_for_bump else 1.0, float(SIDES[t.side])]
+    ob[p + "_e"] = [float(t.repetitions_u), float(t.repetitions_v), 0.0]
     ob[p + "_p"] = list(t.position)
     ob[p + "_r"] = list(t.rotation)
     ob[p + "_s"] = list(t.size)
@@ -100,11 +106,14 @@ def _tag_users(mat):
 # --- the material's nodes -------------------------------------------------------------------------------------
 def _mapping_group():
     tree = bpy.data.node_groups.get(MAP_GROUP)
-    if tree is not None:
+    if tree is not None and "Extra" in [s.name for s in tree.interface.items_tree]:
         return tree
+    if tree is not None:                       # made by 0.1.58 or earlier: keep it for now, materials move over in _ensure_nodes
+        tree.name = MAP_GROUP + " (0.1.58)"
     vec = "NodeSocketVector"
     g, i, o = hexes._new_group(MAP_GROUP, [(n, vec, None, None, None) for n in (
-        "Coordinates", "Object", "Normal", "Offset Tile", "Tiles", "Projection", "Position", "Rotation", "Size")],
+        "Coordinates", "Object", "Normal", "Offset Tile", "Tiles", "Projection", "Position", "Rotation", "Size", "Extra")]
+        + [("Is Bump", "NodeSocketFloat", 0.0, 0.0, 1.0)],
         [("Vector", vec), ("Mask", "NodeSocketFloat")])
     i = {s.name: s for s in i if s.name}
     rel = g.v("SUBTRACT", i["Object"], i["Position"])
@@ -129,22 +138,30 @@ def _mapping_group():
     cu = g.m("MULTIPLY_ADD", wx, g.m("SUBTRACT", qy, qx), qx)                  # x side: (y, z); y and z sides: x
     cv = g.m("MULTIPLY_ADD", wz, g.m("SUBTRACT", qy, qz), qz)                  # z side: y; x and y sides: z
     cub = g.comb(g.m("ADD", cu, 0.5), g.m("ADD", cv, 0.5))
-    code, _y, _z = g.sep(i["Projection"])
+    code, no_bump_map, _side = g.sep(i["Projection"])
     proj = g.v("SCALE", i["Coordinates"], scale=g.m("LESS_THAN", code, 0.5))
     for k, vec_k in ((1, flat), (2, sph), (3, cyl), (4, cub)):
         proj = g.v("ADD", proj, g.v("SCALE", vec_k, scale=g.m("COMPARE", code, float(k), 0.5)))
     ou, ov, notile = g.sep(i["Offset Tile"])
     tu, tv, _t = g.sep(i["Tiles"])
     t = g.v("MULTIPLY", g.v("SUBTRACT", proj, g.comb(ou, ov)), g.comb(g.m("ADD", tu, 1.0), g.m("ADD", tv, 1.0), 1.0))
-    g.put(o["Vector"], t)
+    # Use UVW for Bump off: a texture that feeds a bump or normal map keeps its own coordinates for this object
+    raw = g.m("MULTIPLY", i["Is Bump"], no_bump_map)
+    g.put(o["Vector"], g.v("ADD", t, g.v("SCALE", g.v("SUBTRACT", i["Coordinates"], t), scale=raw)))
     tx, ty, _z = g.sep(t)
     inside = g.m("MULTIPLY", g.m("MULTIPLY", g.m("GREATER_THAN", tx, -1e-6), g.m("LESS_THAN", tx, 1.000001)),
                  g.m("MULTIPLY", g.m("GREATER_THAN", ty, -1e-6), g.m("LESS_THAN", ty, 1.000001)))
-    g.put(o["Mask"], g.m("MAXIMUM", g.m("SUBTRACT", 1.0, notile), inside))
+    mask = g.m("MAXIMUM", g.m("SUBTRACT", 1.0, notile), inside)
+    ru, rv, _e = g.sep(i["Extra"])             # Repetitions: 0 = no limit, n = only the first n copies show
+    for c, r in ((tx, ru), (ty, rv)):
+        within = g.m("MULTIPLY", g.m("GREATER_THAN", c, -1e-6), g.m("LESS_THAN", c, r))
+        mask = g.m("MULTIPLY", mask, g.m("MAXIMUM", g.m("LESS_THAN", r, 0.5), within))
+    g.put(o["Mask"], mask)
     return g.tree
 
 
-ATTRS = (("Offset Tile", "a"), ("Tiles", "b"), ("Projection", "c"), ("Position", "p"), ("Rotation", "r"), ("Size", "s"))
+ATTRS = (("Offset Tile", "a"), ("Tiles", "b"), ("Projection", "c"), ("Position", "p"), ("Rotation", "r"), ("Size", "s"),
+         ("Extra", "e"))
 
 
 def _rename_keys(mat):
@@ -201,8 +218,77 @@ def _ensure_nodes(mat, need_mask):
             nt.links.new(m.outputs["Vector"], sock)
             if n.type == "TEX_IMAGE":
                 n.extension = "REPEAT"
+        m = _map_of(n)
+        if m is not None:
+            if m.node_tree != group:
+                _swap_group(nt, m, group)
+            for name, part in ATTRS:
+                if not m.inputs[name].links:
+                    shared = shared or _shared_nodes(mat)
+                    nt.links.new(shared[part].outputs["Vector"], m.inputs[name])
+            m.inputs["Is Bump"].default_value = 1.0 if _feeds_bump(n) else 0.0
         if need_mask:
             _mask_outputs(nt, n)
+
+
+def _swap_group(nt, m, group):
+    """Move a mapping node made by an older version onto the current group, keeping its links by socket name."""
+    ins = [(s.name, lk.from_socket) for s in m.inputs for lk in s.links]
+    outs = [(s.name, lk.to_socket) for s in m.outputs for lk in s.links]
+    m.node_tree = group
+    for name, src in ins:
+        if name in m.inputs and not m.inputs[name].links:
+            nt.links.new(src, m.inputs[name])
+    for name, dst in outs:
+        if name in m.outputs:
+            nt.links.new(m.outputs[name], dst)
+
+
+def _feeds_bump(n, depth=8):
+    """True when texture n's result reaches a bump, normal map or displacement (not through a shader)."""
+    seen, todo = set(), [(n, 0)]
+    while todo:
+        node, d = todo.pop()
+        for out in node.outputs:
+            for lk in out.links:
+                to = lk.to_node
+                if to.type in BUMP_NODES or (to.type == "OUTPUT_MATERIAL" and lk.to_socket.name == "Displacement"):
+                    return True
+                if d < depth and to.name not in seen and not any(o.type == "SHADER" for o in to.outputs):
+                    seen.add(to.name)
+                    todo.append((to, d + 1))
+    return False
+
+
+def _side_nodes(mat):
+    """Side Front / Back: for this object the material shows only on one side of each face (transparent on the
+    other). Zeros (Both) change nothing. Added once, in front of the Material Output's Surface."""
+    nt = mat.node_tree
+    if any(n.get(MARK) == "side" for n in nt.nodes):
+        return
+    out = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output), None)
+    if out is None or not out.inputs["Surface"].links:
+        return
+    src = out.inputs["Surface"].links[0].from_socket
+    before = set(nt.nodes)
+    g = hexes._Nodes(nt)
+    shared = _shared_nodes(mat)
+    _code, _bump, side = g.sep(shared["c"].outputs["Vector"])
+    back = g.node("ShaderNodeNewGeometry").outputs["Backfacing"]
+    hide = g.m("ADD", g.m("MULTIPLY", g.m("COMPARE", side, 1.0, 0.5), back),
+               g.m("MULTIPLY", g.m("COMPARE", side, 2.0, 0.5), g.m("SUBTRACT", 1.0, back)))
+    mix = g.node("ShaderNodeMixShader")
+    clear = g.node("ShaderNodeBsdfTransparent")
+    nt.links.new(hide, mix.inputs[0])
+    nt.links.new(src, mix.inputs[1])
+    nt.links.new(clear.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], out.inputs["Surface"])
+    for k in set(nt.nodes) - before:
+        k[MARK] = "side_part"
+    mix[MARK], mix.label = "side", "Tag Side"
+    clear[MARK] = "side_clear"
+    mix.location = (out.location.x - 200, out.location.y)
+    clear.location = (out.location.x - 400, out.location.y - 150)
 
 
 def _map_of(n):
@@ -258,7 +344,9 @@ def wire(mat):
     if not nt.is_editable or mat.library is not None:
         return
     tags = [ob.b4d_mat_tags[i] for ob, i in users]
-    _ensure_nodes(mat, need_mask=any(not t.tile for t in tags))
+    _ensure_nodes(mat, need_mask=any(not t.tile or t.repetitions_u or t.repetitions_v for t in tags))
+    if any(t.side != "BOTH" for t in tags):
+        _side_nodes(mat)
     seamless = any(t.seamless for t in tags)
     if seamless and not hexes.built(mat):
         hexes.apply(mat, prefix(mat))
@@ -314,6 +402,14 @@ class BLENDA4D_PG_mat_tag(bpy.types.PropertyGroup):
                                      description="How many copies fit across: the same setting as Length U, counted")
     tiles_v: bpy.props.FloatProperty(name="Tiles V", get=_tiles_get("v"), set=_tiles_set("v"), min=0.01, soft_max=100.0,
                                      description="How many copies fit from bottom to top: the same setting as Length V, counted")
+    side: bpy.props.EnumProperty(name="Side", items=SIDE_ITEMS, default="BOTH", update=_changed,
+                                 description="Which side of the faces shows the material")
+    use_uvw_for_bump: bpy.props.BoolProperty(name="Use UVW for Bump", default=True, update=_changed,
+                                             description="Bump and normal maps follow this tag's offset, length and projection too")
+    repetitions_u: bpy.props.IntProperty(name="Repetitions U", default=0, min=0, soft_max=100, update=_changed,
+                                         description="How many copies show across while Tile is on; 0 has no limit")
+    repetitions_v: bpy.props.IntProperty(name="Repetitions V", default=0, min=0, soft_max=100, update=_changed,
+                                         description="How many copies show from bottom to top while Tile is on; 0 has no limit")
     projection: bpy.props.EnumProperty(name="Projection", items=PROJECTIONS, default="UV", update=_changed,
                                        description="How the texture is laid onto the object")
     position: bpy.props.FloatVectorProperty(name="Position", subtype="TRANSLATION", size=3, update=_changed,
@@ -436,6 +532,7 @@ def page_tag(col, ob, index, tag):
     slot = ob.material_slots[index]
     col.prop(slot, "material", text="Material")
     col.prop(tag, "projection")
+    col.row(heading="Side").prop(tag, "side", expand=True)
     col.separator()
     col.row(heading="Tile").prop(tag, "tile", text="")         # label on the left, box in the value column
     col.row(heading="Seamless").prop(tag, "seamless", text="")
@@ -443,6 +540,7 @@ def page_tag(col, ob, index, tag):
         sub = col.column(align=True)
         for p in HEX_ROWS:
             sub.prop(tag, p)
+    col.row(heading="Use UVW for Bump").prop(tag, "use_uvw_for_bump", text="")
     col.separator()
     sub = col.column(align=True)
     sub.prop(tag, "offset_u", slider=True)
@@ -454,6 +552,11 @@ def page_tag(col, ob, index, tag):
     sub = col.column(align=True)
     sub.prop(tag, "tiles_u")
     sub.prop(tag, "tiles_v")
+    col.separator()
+    sub = col.column(align=True)
+    sub.active = tag.tile
+    sub.prop(tag, "repetitions_u")
+    sub.prop(tag, "repetitions_v")
 
 
 def page_coord(col, ob, index, tag):
