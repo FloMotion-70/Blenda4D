@@ -401,6 +401,7 @@ def draw_tools(layout, context):
 
 
 def draw_materials(layout, context):
+    from . import inline_edit
     layout.use_property_split = False       # the Tool tab turns it on, which keeps an empty label column on the left
     wm = context.window_manager
     cur = wm.b4d_material
@@ -427,7 +428,8 @@ def draw_materials(layout, context):
                 mat = mats[i + j]
                 on = is_selected(context, mat)
                 cell.template_icon(icon_value=tile_icon(mat, state(mat, on), px, layout), scale=px / 20)
-                cell.operator("blenda4d.mat_pick", text=mat.name, emboss=on, depress=on).name = mat.name
+                if not inline_edit.field(cell, ("material", mat.name), units=cw / 20):
+                    cell.operator("blenda4d.mat_pick", text=mat.name, emboss=on, depress=on).name = mat.name
         return
     col = layout.column(align=False)
     s = max(1.0, min(wm.b4d_mm_px, 80) / 20)            # the size slider grows the list rows too
@@ -438,7 +440,8 @@ def draw_materials(layout, context):
         row.template_icon(icon_value=tile_icon(mat, state(mat, on), wm.b4d_mm_px, layout), scale=s)
         name = row.column(align=True)
         name.separator(factor=max(0.0, (s - 1) * 1.25))     # level with the middle of the preview
-        name.operator("blenda4d.mat_pick", text=mat.name, emboss=on, depress=on).name = mat.name
+        if not inline_edit.field(name, ("material", mat.name)):
+            name.operator("blenda4d.mat_pick", text=mat.name, emboss=on, depress=on).name = mat.name
         if wm.b4d_mm_view == "LAYERS":
             texs = _textures(mat)
             box = col.column(align=True)
@@ -523,7 +526,7 @@ def tile_at(context, x, y):
 class BLENDA4D_OT_mm_double(bpy.types.Operator):
     bl_idname = "blenda4d.mm_double"
     bl_label = "Material Manager Double-Click"
-    bl_description = "Double-click a material to open its nodes; its name to rename it; empty space for a new material"
+    bl_description = "Double-click a material to open its nodes; its name to rename it in place; empty space for a new material"
     bl_options = {"UNDO", "INTERNAL"}
     name: bpy.props.StringProperty(options={"SKIP_SAVE"})
 
@@ -544,17 +547,8 @@ class BLENDA4D_OT_mm_double(bpy.types.Operator):
             context.window_manager.b4d_material = mat.name
             nodewin.open_window(context, mat)
             return {"FINISHED"}
-        self.name = mat.name
         context.window_manager.b4d_material = mat.name
-        return context.window_manager.invoke_popup(self, width=max(160, context.window_manager.b4d_mm_px * 2))
-
-    def draw(self, context):
-        mat = bpy.data.materials.get(self.name)
-        if mat is not None:
-            self.layout.activate_init = True        # the field opens for typing with the whole name selected
-            self.layout.prop(mat, "name", text="", icon="MATERIAL")
-
-    def execute(self, context):
+        start_rename(mat)                           # its name turns into a field right there
         return {"FINISHED"}
 
 
@@ -955,7 +949,7 @@ class BLENDA4D_MT_mm_context(bpy.types.Menu):
         lay.operator_context = "INVOKE_DEFAULT"
         lay.operator("blenda4d.mm_edit", text="Edit...", icon="NODETREE")
         lay.operator("blenda4d.mm_apply", text="Apply", icon="MATERIAL")
-        lay.operator("blenda4d.mm_rename", text="Rename...", icon="SORTALPHA")
+        lay.operator("blenda4d.mm_rename", text="Rename", icon="SORTALPHA")
         lay.separator()
         lay.operator("blenda4d.mm_select_of_active", text="Select Materials of Active Objects", icon="RESTRICT_SELECT_OFF")
         lay.operator("blenda4d.mm_select_users", text="Select Material Tags/Objects", icon="OBJECT_DATA")
@@ -987,26 +981,40 @@ class BLENDA4D_OT_mm_edit(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def start_rename(mat):
+    """Rename the material right under its preview: Enter or a click elsewhere keeps the name, Esc the old one."""
+    from . import inline_edit
+    old = mat.name
+
+    def keep(new):
+        m = bpy.data.materials.get(old)
+        if m is None:
+            return
+        m.name = new
+        wm = bpy.context.window_manager
+        if wm.b4d_material == old:
+            wm.b4d_material = m.name
+        bpy.ops.ed.undo_push(message="Rename Material")
+    inline_edit.begin(("material", old), old, keep)
+
+
 class BLENDA4D_OT_mm_rename(bpy.types.Operator):
     bl_idname = "blenda4d.mm_rename"
-    bl_label = "Rename Material"
-    bl_description = "Rename the selected material"
-    bl_options = {"UNDO"}
+    bl_label = "Rename"
+    bl_description = ("Rename the selected material right under its preview: type the new name, Enter or a click "
+                      "elsewhere keeps it, Esc keeps the old one. Double-click a name or press F2 to start")
 
     @classmethod
     def poll(cls, context):
-        return current(context) is not None
+        return current(context) is not None and (context.area is None or roles.role(context.area) == "MATERIALS"
+                                                 or context.area.type != "PROPERTIES")
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_popup(self, width=200)
-
-    def draw(self, context):
-        mat = current(context)
-        if mat is not None:
-            self.layout.activate_init = True
-            self.layout.prop(mat, "name", text="", icon="MATERIAL")
+        start_rename(current(context))
+        return {"FINISHED"}
 
     def execute(self, context):
+        start_rename(current(context))
         return {"FINISHED"}
 
 
@@ -1164,6 +1172,7 @@ def register():
             _keys.append((km.name, km.keymap_items.new("blenda4d.mm_click", "LEFTMOUSE", "CLICK", **mods).idname))
             _keys.append((km.name, km.keymap_items.new("blenda4d.mm_drag", "LEFTMOUSE", "CLICK_DRAG", **mods).idname))
         _keys.append((km.name, km.keymap_items.new("blenda4d.mm_context", "RIGHTMOUSE", "PRESS").idname))
+        _keys.append((km.name, km.keymap_items.new("blenda4d.mm_rename", "F2", "PRESS").idname))
         _draw.append(bpy.types.SpaceProperties.draw_handler_add(_draw_drag, (), "WINDOW", "POST_PIXEL"))
 
 

@@ -197,6 +197,7 @@ def _go(folder=None, home=False):
 # --- drawing --------------------------------------------------------------------------------------------------------
 
 def _draw_tree(col, context, libs):
+    from . import inline_edit
     r = col.row(align=True)
     r.alignment = "LEFT"
     r.operator("blenda4d.ab_fold", text="", emboss=False,
@@ -233,7 +234,8 @@ def _draw_tree(col, context, libs):
         r = sp.row(align=True)
         r.alignment = "LEFT"
         sel = _st["folder"] == p and not _st["home"]
-        r.operator("blenda4d.ab_open", text=parts[-1], icon="FILE_FOLDER", emboss=sel, depress=sel).folder = p
+        if not inline_edit.field(r, ("folder", p), icon="FILE_FOLDER"):    # being renamed: the name typed right here
+            r.operator("blenda4d.ab_open", text=parts[-1], icon="FILE_FOLDER", emboss=sel, depress=sel).folder = p
     r = col.row(align=True)
     r.alignment = "LEFT"
     r.label(text="", icon="BLANK1")
@@ -407,11 +409,24 @@ class _Op:
         return {"FINISHED"}
 
 
+_last_click = []             # [folder, time] of the last click on a folder: a quick second click renames it
+
+
 class BLENDA4D_OT_ab_open(_Op, bpy.types.Operator):
     bl_idname = "blenda4d.ab_open"
     bl_label = "Open Folder"
-    bl_description = "Show the assets in this folder"
+    bl_description = "Show the assets in this folder. Double-click one of your folders to rename it in place"
     folder: bpy.props.StringProperty()
+
+    def invoke(self, context, event):
+        now, last = time.monotonic(), _last_click[:]
+        _last_click[:] = [self.folder, now]
+        slow = context.preferences.inputs.mouse_double_click_time / 1000.0
+        if last and last[0] == self.folder and now - last[1] <= slow and _real_folder() == self.folder:
+            _last_click.clear()
+            start_rename(context)                     # a second click on the open folder: rename it there
+            return {"FINISHED"}
+        return self.execute(context)
 
     def execute(self, context):
         _go(self.folder)
@@ -922,31 +937,44 @@ class BLENDA4D_OT_ab_new_folder(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def start_rename(context):
+    """Rename the open folder right in the folder list: Enter or a click elsewhere keeps the name, Esc the old one."""
+    from . import inline_edit
+    old = _real_folder()
+    if not old:
+        return
+    libs = [path for _n, path, ok in _shown_libraries(context) if ok]
+
+    def keep(name):
+        new = old
+        for path in libs:
+            if any(p == old for _u, p, _s in lib.read_catalogs(path)):
+                new = lib.rename_catalog(path, old, name)
+        if _st["folder"] == old:
+            _st["folder"] = new
+        _st["open"] = {new + q[len(old):] if q == old or q.startswith(old + "/") else q for q in _st["open"]}
+        _redraw()
+    inline_edit.begin(("folder", old), old.rsplit("/", 1)[-1], keep)
+
+
 class BLENDA4D_OT_ab_rename_folder(bpy.types.Operator):
     bl_idname = "blenda4d.ab_rename_folder"
     bl_label = "Rename Folder"
-    bl_description = "Rename the open folder"
+    bl_description = ("Rename the open folder right in the folder list: type the new name, Enter or a click elsewhere "
+                      "keeps it, Esc keeps the old one. Double-clicking the open folder does the same")
     bl_options = {"INTERNAL"}
-    name: bpy.props.StringProperty(name="Name")
 
     @classmethod
     def poll(cls, context):
         return bool(_real_folder())
 
     def invoke(self, context, event):
-        self.name = _real_folder().rsplit("/", 1)[-1]
-        return context.window_manager.invoke_props_dialog(self, width=320)
-
-    def execute(self, context):
-        old = _real_folder()
-        new = old
-        for _n, path, ok in _shown_libraries(context):
-            if ok and any(p == old for _u, p, _s in lib.read_catalogs(path)):
-                new = lib.rename_catalog(path, old, self.name)
-        _st["folder"] = new
-        _redraw()
+        start_rename(context)
         return {"FINISHED"}
 
+    def execute(self, context):
+        start_rename(context)
+        return {"FINISHED"}
 
 class BLENDA4D_OT_ab_delete_folder(bpy.types.Operator):
     bl_idname = "blenda4d.ab_delete_folder"
@@ -981,7 +1009,7 @@ class BLENDA4D_MT_ab_folder(bpy.types.Menu):
         lay = self.layout
         lay.operator_context = "INVOKE_DEFAULT"
         lay.operator("blenda4d.ab_new_folder", text="Create New Folder", icon="NEWFOLDER")
-        lay.operator("blenda4d.ab_rename_folder", text="Rename Folder...")
+        lay.operator("blenda4d.ab_rename_folder", text="Rename Folder")
         lay.operator("blenda4d.ab_delete_folder", text="Delete Folder...")
 
 
@@ -1122,7 +1150,7 @@ class BLENDA4D_MT_ab_edit(bpy.types.Menu):
     def draw(self, context):
         lay = self.layout
         lay.operator_context = "INVOKE_DEFAULT"
-        lay.operator("blenda4d.ab_rename_folder", text="Rename Folder...")
+        lay.operator("blenda4d.ab_rename_folder", text="Rename Folder")
         lay.operator("blenda4d.ab_delete_folder", text="Delete Folder...")
         lay.separator()
         lay.operator("blenda4d.ab_favorite", text="Favorite", icon="SOLO_OFF")

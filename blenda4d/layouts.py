@@ -192,6 +192,9 @@ class _Ready:
         return not build.busy() and context.workspace is not None and context.workspace.name == switch.WORKSPACE
 
 
+_last_click = []             # [layout name, time] of the last click on a tab: a quick second click renames it
+
+
 class BLENDA4D_OT_layout_use(_Ready, bpy.types.Operator):
     bl_idname = "blenda4d.layout_use"
     bl_label = "Use Layout"
@@ -201,7 +204,20 @@ class BLENDA4D_OT_layout_use(_Ready, bpy.types.Operator):
 
     @classmethod
     def description(cls, context, props):
-        return TABS[props.name][1] if props.name in TABS else f"Your saved layout {props.name}"
+        return TABS[props.name][1] if props.name in TABS else (f"Your saved layout {props.name}. Double-click it "
+                                                                 "while it is shown to rename it")
+
+    def invoke(self, context, event):
+        import time
+        now, last = time.monotonic(), _last_click[:]
+        _last_click[:] = [self.name, now]
+        slow = context.preferences.inputs.mouse_double_click_time / 1000.0
+        if (last and last[0] == self.name and now - last[1] <= slow and self.name not in TABS
+                and self.name == current(context.workspace)):
+            _last_click.clear()
+            start_rename(context, self.name)          # a second click on the shown saved tab: rename it there
+            return {"FINISHED"}
+        return self.execute(context)
 
     def execute(self, context):
         from . import build
@@ -239,27 +255,37 @@ class _Saved(_Ready):
         return super().poll(context) and current(context.workspace) not in TABS
 
 
+def start_rename(context, name=None):
+    """Rename a saved layout right in its tab: Enter or a click elsewhere keeps the name, Esc the old one."""
+    from . import inline_edit
+    old = name or current(context.workspace)
+
+    def keep(new):
+        data = dict(load())
+        if old not in data or new in TABS or new in OLD_NAMES or (new != old and new in data):
+            return                                 # a name taken by another tab: the old name stays
+        data = {(new if k == old else k): v for k, v in data.items()}       # the tab keeps its place
+        save(data)
+        for w in bpy.context.window_manager.windows:       # every window showing it (switching may make a new screen)
+            if w.workspace.get(KEY) == old:
+                set_current(w.workspace, new)
+        _redraw()
+    inline_edit.begin(("layout", old), old, keep)
+
+
 class BLENDA4D_OT_layout_rename(_Saved, bpy.types.Operator):
     bl_idname = "blenda4d.layout_rename"
     bl_label = "Rename Layout"
-    bl_description = "Give this saved layout another name"
-    name: bpy.props.StringProperty(name="New Name")
+    bl_description = ("Rename the shown saved layout right in its tab: type the new name, Enter or a click elsewhere "
+                      "keeps it, Esc keeps the old one. Double-clicking the shown tab does the same")
 
     def invoke(self, context, event):
-        self.name = current(context.workspace)
-        return context.window_manager.invoke_props_dialog(self)
-
-    def execute(self, context):
-        data, old, name = dict(load()), current(context.workspace), self.name.strip()
-        if old not in data or not name or name in TABS or name in OLD_NAMES or (name != old and name in data):
-            self.report({"WARNING"}, "Choose another name")
-            return {"CANCELLED"}
-        data[name] = data.pop(old)
-        save(data)
-        set_current(context.workspace, name)
-        _redraw()
+        start_rename(context)
         return {"FINISHED"}
 
+    def execute(self, context):
+        start_rename(context)
+        return {"FINISHED"}
 
 class BLENDA4D_OT_layout_delete(_Saved, bpy.types.Operator):
     bl_idname = "blenda4d.layout_delete"
@@ -381,7 +407,7 @@ class BLENDA4D_MT_layouts(bpy.types.Menu):
         layout.operator("blenda4d.layout_load", text="Load Layout...", icon="FILE_FOLDER")
         layout.operator("blenda4d.layout_startup", text="Save as Startup Layout", icon="HOME")
         layout.operator("blenda4d.layout_save", text="Save Layout as...", icon="FILE_TICK")
-        layout.operator("blenda4d.layout_rename", text="Rename Layout...", icon="GREASEPENCIL")
+        layout.operator("blenda4d.layout_rename", text="Rename Layout", icon="GREASEPENCIL")
         layout.operator("blenda4d.layout_delete", text="Delete Layout...", icon="TRASH")
         layout.separator()
         layout.operator("blenda4d.layout_reset", text="Reset to Default", icon="LOOP_BACK")
@@ -426,6 +452,7 @@ def fit(all_names, cur, free):
 
 
 def draw_tabs(layout, context, free):
+    from . import inline_edit
     cur = current(context.workspace)
     keep, rest = fit(names(), cur, free - 1.4)             # 1.4: the menu at the end
     _more[:] = rest
@@ -433,6 +460,10 @@ def draw_tabs(layout, context, free):
     row.alignment = "RIGHT"
     for n in keep:
         b = row.row(align=True)
+        if inline_edit.editing(("layout", n)):
+            b.ui_units_x = max(tab_units(n), tab_units(inline_edit.shown()))
+            inline_edit.field(b, ("layout", n), units=b.ui_units_x)     # being renamed: a field right in the tab
+            continue
         b.ui_units_x = tab_units(n)
         b.operator("blenda4d.layout_use", text=n, depress=n == cur).name = n
     if rest:

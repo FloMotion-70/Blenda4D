@@ -802,8 +802,9 @@ def _redraw_managers():
 class BLENDA4D_OT_om_rename(bpy.types.Operator):
     bl_idname = "blenda4d.om_rename"
     bl_label = "Rename"
-    bl_description = ("Rename the object right in its row: type the new name, Enter or a click elsewhere keeps it, "
-                      "Esc keeps the old one. Double-click a name or press F2 to start")
+    bl_description = ("Rename the object right in its row: type the new name, or drag across part of it and type to "
+                      "replace just that. Enter or a click elsewhere keeps it, Esc keeps the old one. Double-click a "
+                      "name or press F2 to start")
     name: bpy.props.StringProperty(options={"SKIP_SAVE"})
 
     @classmethod
@@ -839,16 +840,19 @@ class BLENDA4D_OT_om_rename(bpy.types.Operator):
         if e is None:
             return {"CANCELLED"}
         t, k = event.type, event.value
-        if t in {"MOUSEMOVE", "INBETWEEN_MOUSEMOVE", "TIMER", "TIMER_REPORT", "WINDOW_DEACTIVATE"}:
+        if t in {"TIMER", "TIMER_REPORT", "WINDOW_DEACTIVATE"}:
             return {"PASS_THROUGH"}
-        if t in {"LEFTMOUSE", "RIGHTMOUSE", "MIDDLEMOUSE"} and k == "PRESS":
-            region = next((r for r in self._area.regions if r.type == "WINDOW"), None) if self._area else None
-            if region is not None and inline_edit.inside(e, event.mouse_x - region.x, event.mouse_y - region.y):
-                inline_edit.click_in(e)                # a click in the field moves the caret to the end
-                _redraw_managers()
-                return {"RUNNING_MODAL"}
+        region = next((r for r in self._area.regions if r.type == "WINDOW"), None) if self._area else None
+        ox, oy = (region.x, region.y) if region is not None else (-10 ** 6, -10 ** 6)
+        got = inline_edit.mouse(e, event, event.mouse_x - ox, event.mouse_y - oy)
+        if got == "used":                              # a click, drag or double-click in the field: caret, selection
+            _redraw_managers()
+            return {"RUNNING_MODAL"}
+        if got == "outside":
             self._done(context, True)                  # a click elsewhere keeps the name and does its own thing
             return {"FINISHED", "PASS_THROUGH"}
+        if t in {"MOUSEMOVE", "INBETWEEN_MOUSEMOVE"}:
+            return {"PASS_THROUGH"}
         if k != "PRESS":
             return {"RUNNING_MODAL"}
         done = inline_edit.key(e, event)
@@ -1640,10 +1644,14 @@ class BLENDA4D_OT_new_material(bpy.types.Operator):
         return {"FINISHED"}
 
 
+_pick_click = []             # [material, time] of the last click on a Material Manager name: a quick second renames
+
+
 class BLENDA4D_OT_mat_pick(bpy.types.Operator):
     bl_idname = "blenda4d.mat_pick"
     bl_label = "Material"
-    bl_description = "Select this material; Cmd/Ctrl-click adds or takes one away, Shift-click selects a range"
+    bl_description = ("Select this material; Cmd/Ctrl-click adds or takes one away, Shift-click selects a range. "
+                      "Double-click the name to rename it in place")
     name: bpy.props.StringProperty()
 
     def invoke(self, context, event):
@@ -1652,6 +1660,14 @@ class BLENDA4D_OT_mat_pick(bpy.types.Operator):
             return {"CANCELLED"}
         from . import matman, matpage
         if roles.role(context.area) == "MATERIALS":
+            now, last = time.monotonic(), _pick_click[:]
+            _pick_click[:] = [mat.name, now]
+            slow = context.preferences.inputs.mouse_double_click_time / 1000.0
+            if (last and last[0] == mat.name and now - last[1] <= slow and not (event.shift or event.ctrl or event.oskey)
+                    and matman.current(context) == mat):
+                _pick_click.clear()
+                matman.start_rename(mat)                   # a quick second click on its name: rename it right there
+                return {"FINISHED"}
             matman.click_select(context, mat, event)       # Cmd/Ctrl adds or takes away, Shift selects a range
         else:
             context.window_manager.b4d_material = mat.name
@@ -2118,6 +2134,8 @@ def dots_kw(ob):
 def register():
     for c in classes:
         bpy.utils.register_class(c)
+    from . import inline_edit
+    inline_edit.register()                      # renaming in place in Blender-drawn lists
     O, W = bpy.types.Object, bpy.types.WindowManager
     vis = [("DEFAULT", "Default", "As the object above it (shown at the top level)"), ("ON", "On", "Always shown"), ("OFF", "Off", "Hidden")]
     O.b4d_om_closed = bpy.props.BoolProperty(description='Whether the objects under this one are folded away in the Object Manager', default=False)
@@ -2588,9 +2606,10 @@ def _add_keymap():
 def unregister():
     if _switch_refresh in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_switch_refresh)
-    from . import multiedit, fontpick
+    from . import multiedit, fontpick, inline_edit
     multiedit.unregister()
     fontpick.unregister()
+    inline_edit.unregister()
     for h in _draw:
         bpy.types.SpaceProperties.draw_handler_remove(h, "WINDOW")
     _draw.clear()

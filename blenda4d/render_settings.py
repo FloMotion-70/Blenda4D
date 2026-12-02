@@ -502,7 +502,11 @@ class BLENDA4D_UL_render_sets(bpy.types.UIList):
     bl_idname = "BLENDA4D_UL_render_sets"
 
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index=0, flt_flag=0):
-        layout.prop(item, "name", text="", emboss=False, icon="RENDER_STILL")
+        from . import inline_edit
+        row = layout.row()
+        row.alignment = "LEFT"
+        if not inline_edit.field(row, ("render setting", item.as_pointer()), icon="RENDER_STILL"):
+            row.operator(BLENDA4D_OT_rs_row.bl_idname, text=item.name, emboss=False, icon="RENDER_STILL").index = index
 
 
 def page_shown(scene, key):
@@ -634,25 +638,72 @@ class BLENDA4D_OT_rs_move(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def start_rename(context):
+    """Rename the active render setting right in its list row: Enter or a click elsewhere keeps the name, Esc the
+    old one. A double-click on a name in the list does the same (rs_row)."""
+    from . import inline_edit
+    scene = context.scene
+    i = scene.b4d_rs_loaded
+    if not 0 <= i < len(sets(scene)):
+        return
+    item = sets(scene)[i]
+    scene_name, ptr = scene.name, item.as_pointer()
+
+    def keep(new):                                  # found again by its place in memory: no stale reference kept
+        sc = bpy.data.scenes.get(scene_name)
+        it = next((x for x in sets(sc) if x.as_pointer() == ptr), None) if sc is not None else None
+        if it is None:
+            return
+        it.name = new
+        bpy.ops.ed.undo_push(message="Rename Render Setting")
+    inline_edit.begin(("render setting", item.as_pointer()), item.name, keep)
+
+
+_last_click = []             # [render setting index, time] of the last click on a name: a quick second renames it
+
+
+class BLENDA4D_OT_rs_row(bpy.types.Operator):
+    bl_idname = "blenda4d.rs_row"
+    bl_label = "Render Setting"
+    bl_description = "Use this render setting. Double-click its name to rename it in place"
+    bl_options = {"INTERNAL"}
+    index: bpy.props.IntProperty()
+
+    def invoke(self, context, event):
+        import time
+        scene = context.scene
+        now, last = time.monotonic(), _last_click[:]
+        _last_click[:] = [self.index, now]
+        slow = context.preferences.inputs.mouse_double_click_time / 1000.0
+        if last and last[0] == self.index and now - last[1] <= slow and scene.b4d_rs_loaded == self.index:
+            _last_click.clear()
+            start_rename(context)                     # a second click on its name: rename it right there
+            return {"FINISHED"}
+        return self.execute(context)
+
+    def execute(self, context):
+        if 0 <= self.index < len(sets(context.scene)) and context.scene.b4d_rs_index != self.index:
+            context.scene.b4d_rs_index = self.index
+        return {"FINISHED"}
+
+
 class BLENDA4D_OT_rs_rename(bpy.types.Operator):
     bl_idname = "blenda4d.rs_rename"
-    bl_label = "Rename Render Setting"
-    bl_description = "Give the active render setting a new name"
-    bl_options = {"REGISTER", "UNDO"}
-    name: bpy.props.StringProperty(name="Name")
+    bl_label = "Rename"
+    bl_description = ("Rename the active render setting right in the list: type the new name, Enter or a click "
+                      "elsewhere keeps it, Esc keeps the old one. Double-clicking a name does the same")
 
     @classmethod
     def poll(cls, context):
         return len(sets(context.scene)) > 0
 
     def invoke(self, context, event):
-        self.name = sets(context.scene)[context.scene.b4d_rs_loaded].name
-        return context.window_manager.invoke_props_dialog(self)
-
-    def execute(self, context):
-        sets(context.scene)[context.scene.b4d_rs_loaded].name = self.name or DEFAULT_NAME
+        start_rename(context)
         return {"FINISHED"}
 
+    def execute(self, context):
+        start_rename(context)
+        return {"FINISHED"}
 
 class BLENDA4D_MT_render_setting(bpy.types.Menu):
     bl_idname = "BLENDA4D_MT_render_setting"
@@ -665,7 +716,7 @@ class BLENDA4D_MT_render_setting(bpy.types.Menu):
         lay.operator("blenda4d.rs_duplicate", icon="DUPLICATE")
         lay.operator("blenda4d.rs_remove", icon="REMOVE")
         lay.separator()
-        lay.operator("blenda4d.rs_rename", text="Rename...", icon="GREASEPENCIL")
+        lay.operator("blenda4d.rs_rename", text="Rename", icon="GREASEPENCIL")
         lay.operator("blenda4d.rs_move", text="Move Up", icon="TRIA_UP").step = -1
         lay.operator("blenda4d.rs_move", text="Move Down", icon="TRIA_DOWN").step = 1
 
@@ -1431,7 +1482,7 @@ def _commit_on_save(*_args):
 
 CLASSES = (BLENDA4D_MT_rs_multipass, BLENDA4D_RenderProps, BLENDA4D_RenderSet, BLENDA4D_RenderPage, BLENDA4D_UL_render_sets,
            BLENDA4D_UL_render_pages, BLENDA4D_OT_rs_add, BLENDA4D_OT_rs_duplicate, BLENDA4D_OT_rs_remove,
-           BLENDA4D_OT_rs_move, BLENDA4D_OT_rs_rename, BLENDA4D_MT_render_setting, BLENDA4D_OT_render,
+           BLENDA4D_OT_rs_move, BLENDA4D_OT_rs_row, BLENDA4D_OT_rs_rename, BLENDA4D_MT_render_setting, BLENDA4D_OT_render,
            BLENDA4D_OT_render_settings, BLENDA4D_OT_view_tab, BLENDA4D_PT_render_settings)
 HANDLERS = (("save_pre", _commit_on_save), ("render_complete", _restore), ("render_cancel", _restore))
 
