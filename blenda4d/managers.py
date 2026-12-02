@@ -822,9 +822,10 @@ def _tags(ob):
     for i, slot in enumerate(getattr(ob, "material_slots", [])):
         if slot.material:
             out.append(("MATERIAL", slot.material, i))
-    if ob.type == "MESH" and any(m.type == "SMOOTH_BY_ANGLE" or m.name.startswith("Smooth") for m in ob.modifiers):
-        out.append(("SHADING_SMOOTH", None, -1))
     from . import om_menu
+    if om_menu.has(ob, "PHONG"):                     # a primitive's own Phong, or a Smooth by Angle: a Phong tag (C4D)
+        from . import icons as _icons
+        out.append((_icons.icon("phong", "om") or om_menu.icon(om_menu.TAGS["PHONG"][2]), None, "PHONG"))
     out += [(icon, None, key) for icon, key in om_menu.tags(ob)]     # the slot is the tag's key
     return out
 
@@ -1150,6 +1151,8 @@ class BLENDA4D_PT_objects(roles.RolePanel, bpy.types.Panel):
                 right.label(text="", icon_value=right.icon(mat))
             elif isinstance(slot, str) and OM_TAG_PICK:
                 OM_TAG_PICK[0](right, ob, slot, icon)
+            elif isinstance(icon, int):
+                right.label(text="", icon_value=icon)
             else:
                 right.label(text="", icon=icon)
         for _ in range(tag_room - len(_tags(ob)) - (ob.type == "CAMERA")):
@@ -1444,17 +1447,9 @@ def page_object(col, ob):
         col.label(text="No settings for this object type yet")
 
 
-def page_phong(col, ob):
+def page_phong(col, ob, buttons=True):
     from . import primitives
-    mod = _generator(ob) if prim_kind(ob) else None
-    items = mod.node_group.interface.items_tree if mod is not None and mod.node_group else {}
-    slots = {}
-    for name in (primitives.PHONG_LIMIT, primitives.PHONG_ANGLE):
-        if name in items:
-            try:
-                slots[name] = primitives.input_slot(mod, items[name].identifier)
-            except KeyError:
-                pass
+    slots = primitives.phong_slots(ob)
     if slots:
         if primitives.PHONG_LIMIT in slots:
             col.prop(*slots[primitives.PHONG_LIMIT], text="Angle Limit")
@@ -1464,6 +1459,8 @@ def page_phong(col, ob):
                 row.active = bool(getattr(*slots[primitives.PHONG_LIMIT]))
             row.prop(*slots[primitives.PHONG_ANGLE], text="Phong Angle")
         col.separator()
+    if not buttons:                                  # the Phong tag's own page: only its settings, as in C4D
+        return
     col.operator("object.shade_smooth", text="Smooth")
     col.operator("object.shade_flat", text="Flat")
     col.operator("object.shade_auto_smooth", text="Smooth by Angle")
@@ -2196,6 +2193,32 @@ def _swatch(mat):
     return tex
 
 
+_preview_wait = {}           # material name -> give up time, while Blender renders its preview
+
+
+def _wait_preview(mat):
+    """No picture yet: Blender renders the material's preview in the background (the Object Manager's row asked for it
+    with layout.icon). Redraw the Object Manager every half second until every waited-for picture is there, giving up
+    on one after 20 seconds (a renderer Blender cannot preview keeps its colour square)."""
+    _preview_wait.setdefault(mat.name, time.monotonic() + 20.0)
+    if not bpy.app.timers.is_registered(_redraw_om):
+        bpy.app.timers.register(_redraw_om, first_interval=0.5)
+
+
+def _redraw_om():
+    now = time.monotonic()
+    for name, until in list(_preview_wait.items()):
+        mat = bpy.data.materials.get(name)
+        if mat is None or until < now or _swatch_pixels(mat) is not None:
+            if mat is None or until >= now:
+                _preview_wait.pop(name)
+    for w in bpy.context.window_manager.windows:
+        for a in w.screen.areas:
+            if roles.role(a) == "OBJECTS":
+                a.tag_redraw()
+    return 0.5 if any(t >= now for t in _preview_wait.values()) else None
+
+
 def _draw_swatches(context, region, rows):
     """The material tags after each row, painted here (a picture in the panel would be a Blender drag source and take
     the mouse away from the Object Manager's own click and drag)."""
@@ -2231,6 +2254,8 @@ def _draw_swatches(context, region, rows):
             cx, cy = (x0 + x1) / 2, (b + t) / 2
             q = [(cx - s / 2, cy - s / 2), (cx + s / 2, cy - s / 2), (cx + s / 2, cy + s / 2), (cx - s / 2, cy + s / 2)]
             tex = _swatch(mat)
+            if tex is None:
+                _wait_preview(mat)
             if tex is not None:
                 img.bind()
                 img.uniform_sampler("image", tex)

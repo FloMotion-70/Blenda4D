@@ -1445,6 +1445,22 @@ def add_primitive(context, kind, name=None, params=None, collection=None):
     return ob
 
 
+def phong_slots(ob):
+    """{Angle Limit / Phong Angle: (owner, attribute)} of a primitive's own Phong, or {} for other objects."""
+    if ob.get("b4d_type") not in PRIMS:
+        return {}
+    mod = next((m for m in ob.modifiers if m.type == "NODES" and m.node_group and m.node_group.name.startswith("Blenda ")), None)
+    items = mod.node_group.interface.items_tree if mod is not None else {}
+    out = {}
+    for name in (PHONG_LIMIT, PHONG_ANGLE):
+        if name in items:
+            try:
+                out[name] = input_slot(mod, items[name].identifier)
+            except KeyError:
+                pass
+    return out
+
+
 def input_slot(mod, ident):
     """(owner, attribute) of a modifier input: Blender 5.x keeps them in
     mod.properties.inputs.<ident>.value, 4.2-4.5 as the ID property mod[ident]."""

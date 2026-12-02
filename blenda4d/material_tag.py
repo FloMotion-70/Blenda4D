@@ -359,6 +359,7 @@ def is_picked(context, ob, index):
 
 def om_tag_button(layout, ob, index, mat):
     """The swatch after an object's row in the Object Manager: a button that shows this tag's settings."""
+    layout.icon(mat)                           # asks Blender to render the material's preview ball (painted below)
     layout.label(text="", icon="BLANK1")       # room only: managers._draw_swatches paints the tag here, and the
                                                # Object Manager's own click and drag handle it (a click shows the tag,
                                                # a drag moves it, Cmd/Ctrl-drag copies it)

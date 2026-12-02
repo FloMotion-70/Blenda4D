@@ -212,6 +212,9 @@ def dots_svg(top, bottom):
             f'<circle cx="8" cy="4.6" r="2.4" fill="{top}"/><circle cx="8" cy="11.4" r="2.4" fill="{bottom}"/></svg>')
 
 
+KEEP = {"phong__om.png"}             # drawn by hand (the Object Manager's Phong tag, from the private kit's own icons): kept as is
+
+
 def letter_svg(axis):
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="{LETTERS[axis]}" fill="none" '
             f'stroke="{LETTER}" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>'
@@ -265,6 +268,7 @@ def main():
             name = f"dots_{top}_{bottom}__om.png"
             rasterise(dots_svg(c1, c2), os.path.join(OUT, name), args.size)
             made.add(name)
+    made |= KEEP
     for f in os.listdir(OUT):
         if f.endswith((".png", ".dat")) and f not in made:
             os.unlink(os.path.join(OUT, f))

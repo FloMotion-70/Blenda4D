@@ -180,6 +180,23 @@ def _freeze_set(self, on):
         del self["_b4d_freeze"]
 
 
+def _phong_page(col, ob):
+    """A primitive's own Angle Limit and Phong Angle, or the Smooth by Angle modifier's settings."""
+    from . import primitives
+    if primitives.phong_slots(ob):
+        managers.page_phong(col, ob, buttons=False)
+        return
+    for m in ob.modifiers:
+        if m.type == "NODES" and m.node_group and "Smooth by Angle" in m.node_group.name:
+            for it in m.node_group.interface.items_tree:
+                if it.item_type == "SOCKET" and it.in_out == "INPUT" and it.socket_type != "NodeSocketGeometry":
+                    try:
+                        col.prop(*primitives.input_slot(m, it.identifier), text=it.name)
+                    except (KeyError, TypeError):
+                        pass
+            return
+
+
 EXTRA_PAGES = {}                     # tag key: fn(col, ob) for tags another module makes (field_tags.py)
 
 
@@ -193,7 +210,9 @@ def draw_subject(layout, context, ob):
     if tob is None or tob != ob or key not in om_menu.TAGS or not om_menu.has(tob, key):
         return False
     t = om_menu.TAGS[key]
-    layout.label(text=f"{t[1]} Tag [{tob.name}]", icon=om_menu.icon(t[2]))
+    from . import icons as _icons
+    own = _icons.icon(key.lower(), "om")
+    layout.label(text=f"{t[1]} Tag [{tob.name}]", **({"icon_value": own} if own else {"icon": om_menu.icon(t[2])}))
     layout.label(text="Tag Properties")
     col = layout.column()
     col.use_property_split = True
@@ -201,6 +220,8 @@ def draw_subject(layout, context, ob):
     if key in om_menu.CON:
         con = om_menu._con(tob, key)
         {"ALIGN_SPLINE": _align_page, "TARGET": _target_page, "LOOK_CAMERA": _camera_page}[key](col, tob, con)
+    elif key == "PHONG":
+        _phong_page(col, tob)
     elif key in EXTRA_PAGES:
         EXTRA_PAGES[key](col, tob)
     else:
@@ -216,7 +237,8 @@ def picked(context, ob, key):
 
 def om_tag_button(layout, ob, key, icon):
     on = picked(bpy.context, ob, key)
-    op = layout.operator("blenda4d.om_tag_pick", text="", icon=icon, emboss=on, depress=on)
+    kw = {"icon_value": icon} if isinstance(icon, int) else {"icon": icon}       # our own drawing (Phong) or Blender's
+    op = layout.operator("blenda4d.om_tag_pick", text="", emboss=on, depress=on, **kw)
     op.name, op.key = ob.name, key
 
 

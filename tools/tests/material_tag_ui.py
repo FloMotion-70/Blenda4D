@@ -38,8 +38,12 @@ def floor_material():
 
 
 def click_swatch():
+    from blenda4d import managers
     r = ui.om_region()
-    x, y = r.x + r.width - 12, ui.row_y(ui.row_index("Floor"))
+    area = next(a for a in W().screen.areas if r in a.regions[:])
+    with bpy.context.temp_override(window=W(), area=area, region=r):       # the tag's own cell (tags start at the left)
+        x0, x1 = managers.tag_cell(bpy.context, r, managers.visible_rows(bpy.context), bpy.data.objects["Floor"], 0)
+    x, y = r.x + int((x0 + x1) / 2), ui.row_y(ui.row_index("Floor"))
     ui.ev("MOUSEMOVE", "NOTHING", x, y)
     ui.ev("LEFTMOUSE", "PRESS", x, y)
     ui.ev("LEFTMOUSE", "RELEASE", x, y)

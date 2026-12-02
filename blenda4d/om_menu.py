@@ -16,7 +16,7 @@ TAGS = {
     "LOOK_CAMERA": ("Animation", "Look at Camera", "CON_CAMERASOLVER", "Track To constraint aimed at the scene camera"),
     "ALIGN_SPLINE": ("Animation", "Align to Spline", "CON_FOLLOWPATH", "Follow Path constraint"),
     "MATERIAL": ("Material", "Material", "MATERIAL", "Material slot"),
-    "PHONG": ("Modeling", "Phong", "SHADING_SMOOTH", "Smooth by Angle"),
+    "PHONG": ("Modeling", "Phong", "SHADING_SOLID", "Smooth by Angle"),
     "PROTECTION": ("Other", "Protection", "LOCKED", "Locked location, rotation and scale"),
     "RIGID": ("Simulation", "Rigid Body", "RIGID_BODY", "Rigid body, active"),
     "COLLIDER": ("Simulation", "Collider Body", "RIGID_BODY_CONSTRAINT", "Rigid body, passive"),
@@ -41,6 +41,9 @@ def has(ob, key):
     if key in CON:
         return _con(ob, key) is not None
     if key == "PHONG":
+        from . import primitives
+        if ob.type == "MESH" and primitives.phong_slots(ob):    # a primitive carries its own Phong, as in C4D
+            return True
         return ob.type == "MESH" and any(m.type == "NODES" and m.node_group and "Smooth by Angle" in m.node_group.name or
                                          m.name.startswith("Smooth") for m in ob.modifiers)
     if key == "PROTECTION":
@@ -183,7 +186,10 @@ def _tag_menu(group):
     def draw(self, context):
         for key, t in TAGS.items():
             if t[0] == group:
-                self.layout.operator("blenda4d.om_tag", text=t[1], icon=icon(t[2])).key = key
+                from . import icons as _icons
+                own = _icons.icon(key.lower(), "om")      # our own drawing where there is one (Phong)
+                kw = {"icon_value": own} if own else {"icon": icon(t[2])}
+                self.layout.operator("blenda4d.om_tag", text=t[1], **kw).key = key
     return type(f"BLENDA4D_MT_om_tags_{group.lower()}", (bpy.types.Menu,), {
         "bl_idname": f"BLENDA4D_MT_om_tags_{group.lower()}", "bl_label": f"{group} Tags", "bl_description": f"Add {group.lower()} tags", "draw": draw})
 
