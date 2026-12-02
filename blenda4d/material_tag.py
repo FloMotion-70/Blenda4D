@@ -76,7 +76,7 @@ def _push(ob, index):
     ob[p + "_a"] = [t.offset_u * 0.01, t.offset_v * 0.01, 0.0 if t.tile else 1.0]
     ob[p + "_b"] = [100.0 / max(t.length_u, 1e-3) - 1.0, 100.0 / max(t.length_v, 1e-3) - 1.0, 0.0]
     ob[p + "_c"] = [float(CODE[t.projection]), 0.0 if t.use_uvw_for_bump else 1.0, float(SIDES[t.side])]
-    ob[p + "_e"] = [float(t.repetitions_u), float(t.repetitions_v), 0.0]
+    ob[p + "_e"] = [0.0, 0.0, 0.0]          # spare (0.1.58.2 kept Repetitions here; zeros change nothing)
     ob[p + "_p"] = list(t.position)
     ob[p + "_r"] = list(t.rotation)
     ob[p + "_s"] = list(t.size)
@@ -151,12 +151,7 @@ def _mapping_group():
     tx, ty, _z = g.sep(t)
     inside = g.m("MULTIPLY", g.m("MULTIPLY", g.m("GREATER_THAN", tx, -1e-6), g.m("LESS_THAN", tx, 1.000001)),
                  g.m("MULTIPLY", g.m("GREATER_THAN", ty, -1e-6), g.m("LESS_THAN", ty, 1.000001)))
-    mask = g.m("MAXIMUM", g.m("SUBTRACT", 1.0, notile), inside)
-    ru, rv, _e = g.sep(i["Extra"])             # Repetitions: 0 = no limit, n = only the first n copies show
-    for c, r in ((tx, ru), (ty, rv)):
-        within = g.m("MULTIPLY", g.m("GREATER_THAN", c, -1e-6), g.m("LESS_THAN", c, r))
-        mask = g.m("MULTIPLY", mask, g.m("MAXIMUM", g.m("LESS_THAN", r, 0.5), within))
-    g.put(o["Mask"], mask)
+    g.put(o["Mask"], g.m("MAXIMUM", g.m("SUBTRACT", 1.0, notile), inside))
     return g.tree
 
 
@@ -344,7 +339,7 @@ def wire(mat):
     if not nt.is_editable or mat.library is not None:
         return
     tags = [ob.b4d_mat_tags[i] for ob, i in users]
-    _ensure_nodes(mat, need_mask=any(not t.tile or t.repetitions_u or t.repetitions_v for t in tags))
+    _ensure_nodes(mat, need_mask=any(not t.tile for t in tags))
     if any(t.side != "BOTH" for t in tags):
         _side_nodes(mat)
     seamless = any(t.seamless for t in tags)
@@ -406,10 +401,6 @@ class BLENDA4D_PG_mat_tag(bpy.types.PropertyGroup):
                                  description="Which side of the faces shows the material")
     use_uvw_for_bump: bpy.props.BoolProperty(name="Use UVW for Bump", default=True, update=_changed,
                                              description="Bump and normal maps follow this tag's offset, length and projection too")
-    repetitions_u: bpy.props.IntProperty(name="Repetitions U", default=0, min=0, soft_max=100, update=_changed,
-                                         description="How many copies show across while Tile is on; 0 has no limit")
-    repetitions_v: bpy.props.IntProperty(name="Repetitions V", default=0, min=0, soft_max=100, update=_changed,
-                                         description="How many copies show from bottom to top while Tile is on; 0 has no limit")
     projection: bpy.props.EnumProperty(name="Projection", items=PROJECTIONS, default="UV", update=_changed,
                                        description="How the texture is laid onto the object")
     position: bpy.props.FloatVectorProperty(name="Position", subtype="TRANSLATION", size=3, update=_changed,
@@ -552,11 +543,6 @@ def page_tag(col, ob, index, tag):
     sub = col.column(align=True)
     sub.prop(tag, "tiles_u")
     sub.prop(tag, "tiles_v")
-    col.separator()
-    sub = col.column(align=True)
-    sub.active = tag.tile
-    sub.prop(tag, "repetitions_u")
-    sub.prop(tag, "repetitions_v")
 
 
 def page_coord(col, ob, index, tag):
@@ -645,6 +631,18 @@ def _frame(scene, *_a):
 classes = (BLENDA4D_PG_mat_tag, BLENDA4D_OT_mat_tag_pick, BLENDA4D_OT_mat_tag_fit)
 
 
+@bpy.app.handlers.persistent
+def _clear_repetitions(*_a):
+    """0.1.58.2 had Repetitions U / V, which hid every copy after the first n. They are gone: clear saved values."""
+    for ob in bpy.data.objects:
+        if ob.library is not None:
+            continue
+        for k in [k for k in ob.keys() if k.startswith("b4d_tag_") and k.endswith("_e")]:
+            if any(ob[k]):
+                ob[k] = [0.0, 0.0, 0.0]
+                ob.update_tag()
+
+
 def register():
     for c in classes:
         bpy.utils.register_class(c)
@@ -653,13 +651,16 @@ def register():
     from . import managers
     managers.AM_SUBJECTS[SUBJECT] = draw_subject
     managers.OM_TAG_BUTTON[:] = [om_tag_button]
-    for h, fn in ((bpy.app.handlers.depsgraph_update_post, _after_update), (bpy.app.handlers.frame_change_post, _frame)):
+    for h, fn in ((bpy.app.handlers.depsgraph_update_post, _after_update), (bpy.app.handlers.frame_change_post, _frame),
+                  (bpy.app.handlers.load_post, _clear_repetitions)):
         if fn not in h:
             h.append(fn)
+    bpy.app.timers.register(lambda: _clear_repetitions(), first_interval=0.5)   # a file already open when Blenda starts
 
 
 def unregister():
-    for h, fn in ((bpy.app.handlers.depsgraph_update_post, _after_update), (bpy.app.handlers.frame_change_post, _frame)):
+    for h, fn in ((bpy.app.handlers.depsgraph_update_post, _after_update), (bpy.app.handlers.frame_change_post, _frame),
+                  (bpy.app.handlers.load_post, _clear_repetitions)):
         if fn in h:
             h.remove(fn)
     from . import managers

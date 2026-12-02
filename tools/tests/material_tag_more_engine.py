@@ -1,4 +1,4 @@
-# Headless test of the Tag page's Side, Repetitions and Use UVW for Bump: each changes a small render for its own object
+# Headless test of the Tag page's Side and Use UVW for Bump (Repetitions removed): each changes a small render for its own object
 # only, zeros change nothing, and a material tagged by 0.1.58 moves onto the new mapping group with its links.
 #   BLENDER_USER_CONFIG=<scratch> Blender -b --factory-startup --python tools/tests/material_tag_more_engine.py
 import os
@@ -117,18 +117,16 @@ def main():
     check(alpha(render(a)) > 0.8, "Side Both, seen from behind: shows")
     cam.location, cam.rotation_euler = (0, 0, 5), (0, 0, 0)
 
-    # Repetitions
+    # Repetitions are gone: Tiles alone sets the tiling, and values saved by 0.1.58.2 are cleared
+    check(not hasattr(t, "repetitions_u"), "the tag has no Repetitions")
     t.length_u = t.length_v = 25.0                                  # four copies each way
     r_tiled = render(a)
-    t.repetitions_u = 1
-    check(any(n.get(material_tag.MARK) == "mask" for n in mat.node_tree.nodes), "Repetitions adds the tile-limit nodes")
-    r_rep = render(a)
-    check(diff(r_rep, r_tiled) > 0.01, f"Repetitions U 1 changes the render ({diff(r_rep, r_tiled):.4f})")
-    t.repetitions_v = 2
-    check(diff(render(a), r_rep) > 0.005, "Repetitions V 2 changes it again")
-    t.repetitions_u = t.repetitions_v = 0
-    check(diff(render(a), r_tiled) < 1e-4, "Repetitions 0: no limit, same as before")
-    check(diff(render(b), base_b) < 1e-4, "B is unchanged by A's repetitions")
+    p = material_tag.prefix(mat)
+    a[p + "_e"] = [1.0, 1.0, 0.0]                                   # as 0.1.58.2 saved Repetitions 1
+    material_tag._clear_repetitions()
+    check(list(a[p + "_e"]) == [0.0, 0.0, 0.0], "saved Repetitions are cleared when a file opens")
+    check(diff(render(a), r_tiled) < 1e-4, "and every tile shows")
+    check(diff(r_tiled, base_a) > 0.01, "Tiles 4 changes the render")
 
     # Use UVW for Bump
     bmap = material_tag._map_of(btex)
