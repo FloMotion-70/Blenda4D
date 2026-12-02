@@ -1577,9 +1577,13 @@ class BLENDA4D_PT_attributes(roles.RolePanel, bpy.types.Panel):
         (page or PAGES.get(tab, lambda c, o: None))(col, ob)
 
 
+VARIATIONS_PAGE = []         # [fn(layout, context)]: the Variations tab (variations.py)
+
+
 def draw_variations(layout, context):
+    if VARIATIONS_PAGE:
+        return VARIATIONS_PAGE[0](layout, context)
     layout.label(text="Variations of this scene appear here.")
-    layout.operator("blenda4d.noop", text="New Variation", icon="ADD")
 
 
 # --- Material Manager --------------------------------------------------------------------------------------------

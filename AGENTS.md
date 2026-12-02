@@ -8,8 +8,10 @@ changing anything, then pick an item from `ROADMAP.md`.
 
 ## Rules
 
-- Use only Blender's UI elements and icons (rows, fields, buttons, menus, lists). Never draw custom widgets or new icon
-  artwork. Blender's own icons recoloured by group (`blenda4d/icons/`, made by `tools/tint_icons.py`, see its NOTICE.md)
+- Use Blender's UI elements and icons (rows, fields, buttons, menus, lists) wherever they fit. A new feature that needs
+  something Blender has no element for may draw its own (the Variations manager, `variations_ui.py`): written in your
+  own code, drawn from simple shapes, coloured from the theme, never copied from another program. Blender's own icons
+  recoloured by group (`blenda4d/icons/`, made by `tools/tint_icons.py`, see its NOTICE.md)
   are the one exception: cyan shapes and splines, green generators, violet deformers, pink cloners, pale lavender scene
   objects.
 - None of Blender's own editor layout shows while Blenda mode is on; everything is a Blenda panel in a role area
