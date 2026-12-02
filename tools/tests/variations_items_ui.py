@@ -162,7 +162,15 @@ def run():
     yield from wait(3)
     check("Object Manager right-click > Add to Variation keeps the whole lamp", {"location", "energy"} <= (own(lamp) | own(lamp.data)),
           sorted(own(lamp) | own(lamp.data))[:6])
-    yield from wait(1)
+    entries = [(name, [g for g, _r in groups]) for _f, its in UI().rows_for(sc(), sc().b4d_var_active)
+               for _ref, name, _k, groups in its]
+    check("the lamp is one entry in the Changes list, its light settings a group under it",
+          [e for e in entries if e[0] == "Lamp"] and len([e for e in entries if e[0] == "Lamp"]) == 1
+          and "Light" in next(g for n, g in entries if n == "Lamp"), entries)
+    bpy.context.window_manager.b4d_right_tab = "VARIATIONS"
+    UI().S.open |= {"e:" + V.ref_of(lamp)}             # open the lamp's entry for the picture
+    redraw()
+    yield from wait(2)
     shot("var_items_lamp_added")
 
     # drag the cube from the Object Manager onto the variation's row: its settings and its own copy of the keys
@@ -226,9 +234,40 @@ def run():
     check("right-click a keyed field > Remove from Variation drops the variation's keys",
           V.ANIM not in own(lamp.data) and V.action_of(lamp.data) is None, sorted(own(lamp.data)))
 
-    # the Material Manager, when it is open in this layout
+    # the Material Manager: open it (Window > Material Manager), right-click a material > Add / Remove
+    red = bpy.data.materials.new("Red")
+    red.use_nodes = True
+    cube.data.materials.append(red)
+    if not [a for a in win().screen.areas if roles.role(a) == "MATERIALS"]:
+        with bpy.context.temp_override(window=win()):
+            bpy.ops.blenda4d.toggle_column(name="MATERIALS")
+    yield from wait(12)
     mm = [a for a in win().screen.areas if a.type == "PROPERTIES" and roles.role(a) == "MATERIALS"]
-    print("VARITEMS Material Manager open:", bool(mm), flush=True)
+    check("the Material Manager opens", bool(mm))
+    if not mm:
+        return
+    from blenda4d import matman
+    a = mm[0]
+    r = next(x for x in a.regions if x.type == "WINDOW")
+    with bpy.context.temp_override(window=win(), area=a, region=r):
+        i = [m.name for m in matman.materials(bpy.context)].index("Red")
+        x0, y0, x1, y1 = matman.tile_rect(bpy.context, r, i)
+    mx, my = int(r.x + (x0 + x1) / 2), int(r.y + y0 + (y1 - y0) * 0.6)
+    press("RIGHTMOUSE", mx, my)
+    yield from wait(2)
+    key("END")
+    key("UP_ARROW")
+    key("RET")
+    yield from wait(3)
+    check("Material Manager right-click > Add to Variation keeps the material's settings", len(own(red)) > 0,
+          sorted(own(red))[:6])
+    shot("var_items_material")
+    press("RIGHTMOUSE", mx, my)
+    yield from wait(2)
+    key("END")
+    key("RET")
+    yield from wait(3)
+    check("Material Manager right-click > Remove from Variation takes it out", not own(red), sorted(own(red))[:6])
     yield from wait(1)
     shot("var_items_done")
 

@@ -20,7 +20,8 @@ from . import inline_edit, roles, variations as V
 
 FOLDERS = (("Objects", ("OB", "LA", "CA", "CU")), ("Materials", ("MA",)), ("Collections", ("CO",)),
            ("Other", ("WO", "SC", "IM", "NT")))
-GROUP_ORDER = ("Visibility", "Coordinates", "Materials", "Animation", "Settings")
+GROUP_ORDER = ("Visibility", "Coordinates", "Materials", "Animation", "Settings", "Light", "Camera", "Spline")
+DATA_GROUP = {"LA": "Light", "CA": "Camera", "CU": "Spline"}   # an object's own data: a group under the object
 TREE_SHARE = 0.42
 
 
@@ -211,6 +212,16 @@ def _hidden(paths, path):
     return (path == "hide_viewport" and "b4d_vis_editor" in paths) or (path == "hide_render" and "b4d_vis_render" in paths)
 
 
+def entry_ref(scene, ref):
+    """The entry a change is listed under: a light's, camera's or spline's settings go under the object that uses
+    them, so one object is one entry (when several objects share them, the first in the scene)."""
+    if ref.split(":", 1)[0] not in DATA_GROUP:
+        return ref
+    data = V.lookup(ref)
+    ob = next((o for o in scene.objects if o.data is not None and o.data == data), None) if data is not None else None
+    return V.ref_of(ob) if ob is not None else ref
+
+
 def rows_for(scene, uid):
     """[(folder, [(ref, name, kind, [(group, [(key, setting, value text, from, own)])])])]."""
     allc, b = V._all(scene), V.base(scene)
@@ -229,7 +240,7 @@ def rows_for(scene, uid):
                     entries[k] = (x, v.name, v.uid == uid)
     by_ref = {}
     for k in entries:
-        by_ref.setdefault(V.split_key(k)[0], []).append(k)
+        by_ref.setdefault(entry_ref(scene, V.split_key(k)[0]), []).append(k)
     out = []
     for folder, kinds in FOLDERS:
         items = []
@@ -241,15 +252,19 @@ def rows_for(scene, uid):
             paths = {V.split_key(k)[1] for k in by_ref[ref]}
             groups = {}
             for k in sorted(by_ref[ref]):
-                path = V.split_key(k)[1]
+                own_ref, path = V.split_key(k)
                 if _hidden(paths, path):
                     continue
                 x, src, own = entries[k]
                 setting = V.describe(k)[1]
-                groups.setdefault(group_of(path), []).append((k, setting, V._value_text(x), src, own))
+                data_kind = own_ref.split(":", 1)[0]
+                g = DATA_GROUP[data_kind] if own_ref != ref and data_kind in DATA_GROUP else group_of(path)
+                groups.setdefault(g, []).append((k, setting, V._value_text(x), src, own))
             ordered = [(g, groups[g]) for g in GROUP_ORDER if g in groups]
             if ordered:
-                items.append((ref, idb.name if idb is not None else "(deleted)", kind, ordered))
+                data = getattr(idb, "data", None) if isinstance(idb, bpy.types.Object) else None
+                shown = V.kind_of(data) if V.kind_of(data) in DATA_GROUP else kind   # a light object: a light's icon
+                items.append((ref, idb.name if idb is not None else "(deleted)", shown, ordered))
         if items:
             out.append((folder, items))
     return out
@@ -347,25 +362,9 @@ NAME_ROOM = 59 + 50          # a change's indent plus room for the start of its 
 
 
 def _name_field(nx, col, y0, y1, cy, s, c):
-    """The name being renamed, as a text field in its own row: the text, a caret, all of it marked at first."""
-    th = bpy.context.preferences.themes[0].user_interface.wcol_text
-    e = S.edit
-    x0, x1 = nx - 4 * s, col - 2 * s                                  # ends before the camera icon
-    S.edit["box"] = (x0, y0 + 2 * s, x1, y1 - 2 * s)
-    _rect(x0, y0 + 2 * s, x1, y1 - 2 * s, (*th.inner_sel[:3], 1.0))
-    _frame(x0, y0 + 2 * s, x1, y1 - 2 * s, (*th.outline[:3], 1.0))
-    text, cur = e["text"], e["cursor"]
-    shift = max(0.0, _width(text[:cur]) - (x1 - x0 - 10 * s))     # long names slide so the caret stays in view
-    tx = nx - shift
-    if e["all"] and text:
-        _rect(tx - 1 * s, y0 + 4 * s, tx + _width(text) + 1 * s, y1 - 4 * s, (*th.item[:3], 0.9))
-    gpu.state.scissor_test_set(True)
-    gpu.state.scissor_set(int(x0 + 2 * s), int(y0), int(x1 - x0 - 4 * s), int(y1 - y0))
-    _text(tx, cy - 0.35 * _fs(), text, (*th.text_sel[:3], 1.0))
-    gpu.state.scissor_test_set(False)
-    if not e["all"]:
-        cx = tx + _width(text[:cur])
-        _rect(cx, y0 + 5 * s, cx + 1 * s, y1 - 5 * s, (*th.text_sel[:3], 1.0))
+    """The name being renamed, as a text field in its own row (inline_edit.py: the same field as the managers')."""
+    from . import inline_edit
+    inline_edit.draw_field(S.edit, nx - 4 * s, y0 + 2 * s, col - 2 * s, y1 - 2 * s, nx, _fs(), s)   # ends before the camera icon
 
 
 def _columns(w, s):
@@ -598,7 +597,11 @@ def tip_for(action, scene):
             return ("Animation", "The keys this item plays in the variation. The variation has its own copy of them: "
                                  "editing them here leaves Default's keys and the other variations alone. Click the box "
                                  "to open or close it.")
-        return (arg.rsplit(":", 1)[-1], "Settings of this group. Click the box to open or close it.")
+        g = arg.rsplit(":", 1)[-1]
+        if g in DATA_GROUP.values():
+            return (g, f"The {g.lower()}'s own settings (brightness, lens, shape and so on) that the variation changes. "
+                       "They belong to the object above. Click the box to open or close it.")
+        return (g, "Settings of this group. Click the box to open or close it.")
     if kind == "change":
         name, setting, _icon = V.describe(arg)
         if V.split_key(arg)[1] == V.ANIM:
@@ -762,7 +765,7 @@ def _do(context, action, event):
         else:
             S.sel_changes = {arg}
         if context.window_manager.b4d_var_link:
-            idb = V.lookup(V.split_key(arg)[0])
+            idb = V.lookup(entry_ref(scene, V.split_key(arg)[0]))       # a light's setting: its object
             if isinstance(idb, bpy.types.Object) and idb.name in context.view_layer.objects:
                 for o in context.view_layer.objects:
                     o.select_set(False)
@@ -838,7 +841,7 @@ class BLENDA4D_OT_var_rename_inline(bpy.types.Operator):
         v = V.find(context.scene, self.uid)
         if v is None or v.uid == V.DEFAULT:
             return {"CANCELLED"}
-        S.edit = {"uid": v.uid, "text": v.name, "cursor": len(v.name), "all": True, "box": None}
+        S.edit = dict(inline_edit.start(v.name), uid=v.uid)
         context.window_manager.modal_handler_add(self)
         redraw()
         return {"RUNNING_MODAL"}
@@ -856,18 +859,19 @@ class BLENDA4D_OT_var_rename_inline(bpy.types.Operator):
         if e is None:
             return {"CANCELLED"}
         t, k = event.type, event.value
-        if t in {"MOUSEMOVE", "INBETWEEN_MOUSEMOVE", "TIMER", "TIMER_REPORT", "WINDOW_DEACTIVATE"}:
+        if t in {"TIMER", "TIMER_REPORT", "WINDOW_DEACTIVATE"}:
             return {"PASS_THROUGH"}
-        if t in {"LEFTMOUSE", "RIGHTMOUSE", "MIDDLEMOUSE"} and k == "PRESS":
-            box = e.get("box")
-            inside = box and context.area is not None and shows(context.area) and \
-                box[0] <= event.mouse_x - _region_x(context) <= box[2] and box[1] <= event.mouse_y - _region_y(context) <= box[3]
-            if inside:                                   # a click in the field moves the caret to the end
-                e["all"], e["cursor"] = False, len(e["text"])
-                redraw()
-                return {"RUNNING_MODAL"}
+        shown_here = context.area is not None and shows(context.area)
+        got = inline_edit.mouse(e, event, event.mouse_x - _region_x(context), event.mouse_y - _region_y(context)) \
+            if shown_here else (inline_edit.mouse(e, event, -10 ** 6, -10 ** 6))
+        if got == "used":                                # a click, drag or double-click in the field
+            redraw()
+            return {"RUNNING_MODAL"}
+        if got == "outside":
             self._done(context, True)                    # a click elsewhere keeps the name and does its own thing
             return {"FINISHED", "PASS_THROUGH"}
+        if t in {"MOUSEMOVE", "INBETWEEN_MOUSEMOVE"}:
+            return {"PASS_THROUGH"}
         if k != "PRESS":
             return {"RUNNING_MODAL"}
         done = inline_edit.key(e, event)                 # typing, shared with the Object Manager (inline_edit.py)

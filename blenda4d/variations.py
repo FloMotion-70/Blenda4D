@@ -36,6 +36,15 @@ SKIP = {"name", "name_full", "users", "use_fake_user", "use_extra_user", "is_eva
         "show_expanded", "is_active", "is_override_data", "rna_type", "b4d_om_closed", "b4d_trace_index",
         "b4d_vor_source_index", "b4d_pos", "b4d_rot", "b4d_scale", "b4d_size", "wired"}
 
+# Blenda's own notes on an item that are not settings: what a manager has selected, the Object Manager's order,
+# what made or owns an item. A variation never keeps these.
+BOOKKEEPING = {"b4d_mm_sel", "b4d_om_order", "b4d_preview", "b4d_internal", "b4d_owner", "b4d_consumed", "b4d_kids",
+               "b4d_body_i", "b4d_body_of", "b4d_spring_of", "b4d_key", "b4d_asset", "b4d_deformer"}
+
+# how a node sits in the node editor, not how the material looks
+NODE_LAYOUT = {"location", "location_absolute", "width", "height", "hide", "color", "use_custom_color", "select",
+               "show_options", "show_preview", "show_texture", "label", "parent", "warning_propagation"}
+
 _snap = {}                     # item pointer -> {path: value}: what the scene held at the last look
 _quiet = [False]               # our own writes are not edits
 _seen = {"camera": None, "render": None}
@@ -600,7 +609,7 @@ def _links_item(p):
 def _simple(struct, prefix, out, level=0, own_only=False):
     for p in struct.bl_rna.properties:
         ident = p.identifier
-        if ident in SKIP or ident.startswith("is_") or (own_only and not ident.startswith("b4d_")):
+        if ident in SKIP or ident.startswith(("is_", "bl_")) or (own_only and not ident.startswith("b4d_")):
             continue
         if p.type == "POINTER":
             try:
@@ -627,7 +636,8 @@ def _custom(struct, out):
     except (TypeError, AttributeError):
         return
     for k in keys:
-        if k == UID or k.startswith(("_", "b4d_tag_", "b4d_type", "b4d_var")) or k == "cycles":
+        if k == UID or k.startswith(("_", "b4d_tag_", "b4d_type", "b4d_var")) or k == "cycles" \
+                or k in BOOKKEEPING or k.endswith("_sig"):
             continue
         if plain(struct[k]) is not MISSING:
             out.append('["%s"]' % _esc(k))
@@ -667,7 +677,9 @@ def paths_of(idb):
         if idb.node_tree is not None:
             for n in idb.node_tree.nodes:
                 pre = 'node_tree.nodes["%s"].' % _esc(n.name)
-                _simple(n, pre, out, 1)
+                mine = []
+                _simple(n, pre, mine, 1)
+                out.extend(q for q in mine if q[len(pre):] not in NODE_LAYOUT)
                 for i, s in enumerate(n.inputs):
                     if not s.is_linked and hasattr(s, "default_value"):
                         out.append(pre + "inputs[%d].default_value" % i)
