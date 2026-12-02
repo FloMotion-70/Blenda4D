@@ -25,6 +25,8 @@ def _after_load(*_args):
         window = bpy.context.window_manager.windows[0] if bpy.context.window_manager.windows else None
         if window is not None and window.workspace and window.workspace.name == switch.WORKSPACE:
             bpy.app.timers.register(lambda: build.rebuild(window) and None, first_interval=0.2)
+        elif window is not None:                          # File > New, or a file saved in Blender's own layout: Blenda
+            bpy.app.timers.register(lambda: switch._enter_workspace(window) and None, first_interval=0.2)   # (GH #48)
 
 
 def register():
