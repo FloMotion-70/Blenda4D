@@ -165,7 +165,7 @@ def save_multipass(scene, f):
 def probe():
     scene = bpy.context.scene
     rs, names, active = render_sets(scene)
-    _var, variations, var_active = variation_list(scene)
+    var, variations, var_active = variation_list(scene)
     outputs, engines = [], []                   # each render setting keeps its own save path and renderer
     if rs is not None:
         for i in range(len(names)):
@@ -173,11 +173,24 @@ def probe():
             outputs.append(scene_output(scene, rs))
             engines.append(scene.render.engine)
         rs.load(scene, active)
-    status(state="probed", cameras=[o.name for o in cameras(scene)], rset_outputs=outputs, rset_engines=engines,
-           camera_default=scene.camera.name if scene.camera is not None else "",
-           rsets=names, rset_default=active, variations=variations, variation_default=var_active,
-           output=scene_output(scene, rs), frames=frames(scene, rs), movie=movie(scene), textures=missing_textures(),
-           resolution=[scene.render.resolution_x, scene.render.resolution_y], engine=scene.render.engine)
+    found = dict(cameras=[o.name for o in cameras(scene)], rset_outputs=outputs, rset_engines=engines,
+                 camera_default=scene.camera.name if scene.camera is not None else "",
+                 rsets=names, rset_default=active, variations=variations, variation_default=var_active,
+                 output=scene_output(scene, rs), frames=frames(scene, rs), movie=movie(scene),
+                 textures=missing_textures(), resolution=[scene.render.resolution_x, scene.render.resolution_y],
+                 engine=scene.render.engine)
+    # each variation can bring its own camera and render setting (and with it the frames and save path): read them all
+    by_variation = {}
+    for uid, _name in (variations if var is not None else []):
+        try:
+            var.activate(scene, uid)
+        except Exception as ex:                  # a variation that cannot be shown keeps the scene's own values
+            log("Scene", f"Variation {_name} could not be read: {ex}")
+            continue
+        by_variation[str(uid)] = dict(camera_default=scene.camera.name if scene.camera is not None else "",
+                                      rset_default=scene.b4d_rs_loaded if rs is not None else 0,
+                                      output=scene_output(scene, rs), frames=frames(scene, rs))
+    status(state="probed", by_variation=by_variation, **found)
 
 
 def render():

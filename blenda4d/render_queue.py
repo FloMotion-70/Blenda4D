@@ -75,7 +75,7 @@ def _new_job(path):
            "message": "Reading the scene...", "added": time.strftime("%A, %B %-d, %Y, %-I:%M:%S %p"),
            "cameras": [], "camera_default": "", "rsets": [], "rset_default": 0, "variations": [],
            "variation_default": 0, "out_scene": "", "frames": [], "movie": False, "textures": [], "done": 0,
-           "total": 0, "engine": "", "engine_set": "", "rset_outputs": [], "rset_engines": [], "started": 0.0, "seconds": 0.0, "last": "", "last_frame": None, "log_lines": [], "probed": False}
+           "total": 0, "engine": "", "engine_set": "", "rset_outputs": [], "rset_engines": [], "by_variation": {}, "started": 0.0, "seconds": 0.0, "last": "", "last_frame": None, "log_lines": [], "probed": False}
     S.next_id += 1
     return job
 
@@ -287,11 +287,25 @@ def _apply_probe(j, data):
               "engine", "rset_outputs", "rset_engines"):
         j[k] = data.get(k, j[k])
     j["out_scene"] = data.get("output", "")
+    j["by_variation"] = data.get("by_variation", {})
+    follow_variation(j)
     j["textures"] = data.get("textures", []) if S.prefs["check_textures"] else []
     j["total"] = len(j["frames"])
     if j["status"] == "queue":
         j["message"] = ("Missing textures: " + ", ".join(j["textures"][:3])) if j["textures"] else \
             ("" if j["output"] or j["out_scene"] else "No save path: images go beside the scene")
+
+
+def follow_variation(j):
+    """The job shows the camera, render setting, frames and save path its variation brings (as its defaults)."""
+    uid = j["variation"] if j["variation"] >= 0 else j["variation_default"]
+    found = (j.get("by_variation") or {}).get(str(uid))
+    if not found:
+        return
+    j["camera_default"], j["rset_default"] = found["camera_default"], found["rset_default"]
+    j["out_scene"], j["frames"] = found["output"], found["frames"]
+    if j["status"] in ("queue", "stopped"):
+        j["total"] = len(j["frames"])
 
 
 def can_start():
@@ -489,6 +503,7 @@ def run(cmd, context=None):
         for o in selected_jobs():
             o["camera"], o["rset"], o["variation"], o["output"], o["multipass"], o["log"] = "", -1, -1, "", "", ""
             o["engine_set"] = ""
+            follow_variation(o)
         save()
     elif cmd == "open_viewer" and j:
         path = first_image(j)
@@ -947,6 +962,8 @@ class BLENDA4D_OT_rq_set(bpy.types.Operator):
         for j in selected_jobs():
             if self.key in ("rset", "variation"):
                 j[self.key] = int(self.value)
+                if self.key == "variation":
+                    follow_variation(j)
             elif self.key in ("camera", "engine_set"):
                 j[self.key] = self.value
         save()

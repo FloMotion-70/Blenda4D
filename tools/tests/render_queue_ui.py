@@ -301,11 +301,13 @@ def make_variation():
     VAR["uid"] = V.new(sc, name="Red Look")
     yield from wait(3)
     cube.material_slots[0].material = red
+    sc.camera = bpy.data.objects["Side Camera"]          # the variation brings its own camera too
     yield from wait(6)
     check("the scene's variation Red Look records the red cube", bool(V.changes(V.find(sc, VAR["uid"]))))
     V.activate(sc, V.DEFAULT)
     yield from wait(3)
     check("and Default keeps it grey", cube.material_slots[0].material == grey)
+    check("and its own camera", sc.camera == bpy.data.objects["Camera"], sc.camera)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUT, "scene_b.blend"), copy=True)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUT, "scene_a.blend"))
 
@@ -473,6 +475,10 @@ def steps_part1():
     yield from pick_from_menu(page_menu_x(), page_menu_y(0), 2, lambda: RQ.job(ids[1])["variation"] == VAR.get("uid"),
                               "Variation menu picks Red Look for job 2")
     check("the list shows it", RQ.variation_label(RQ.job(ids[1])) == "Red Look", RQ.variation_label(RQ.job(ids[1])))
+    check("and the camera the variation brings", RQ.camera_label(RQ.job(ids[1])) == "Side Camera (Default)",
+          RQ.camera_label(RQ.job(ids[1])))
+    check("a job on Default keeps the scene's camera", RQ.job(ids[0])["camera_default"] == "Camera",
+          RQ.job(ids[0])["camera_default"])
     # the queue's Renderer (toolbar): EEVEE for every job without its own
     yield from scroll(False)
     yield from scan()
@@ -532,6 +538,7 @@ def steps_part1():
     check("job 2 saved to its own Output File", os.path.isfile(os.path.join(OUT, "out_b", "b_0001.png")))
     log2 = " ".join(t for _s, t in RQ.job(ids[1])["log_lines"])
     check("job 2 rendered its variation", "variation Red Look" in log2, log2[-200:])
+    check("from the camera its variation brings", "camera Side Camera, variation Red Look" in log2, log2[-200:])
     b1, a3 = os.path.join(OUT, "out_b", "b_0001.png"), os.path.join(a, "a_3_0001.png")
     if os.path.isfile(b1) and os.path.isfile(a3):
         rb, ra = red_share(b1), red_share(a3)
