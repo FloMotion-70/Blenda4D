@@ -108,12 +108,22 @@ def wrap(gen, targets):
         t.matrix_world = mw
 
 
+def _deformed(ob):
+    """A selected deformer (or Bevel) stands for the object it deforms: a generator made with it selected wraps that
+    object, deformer and all (C4D), never the deformer alone."""
+    from . import deformers
+    if ob.parent is not None and (deformers.is_deformer(ob) or ob.get("b4d_bevel_uid") is not None):
+        return ob.parent
+    return ob
+
+
 def _selection(context):
-    sel = list(context.selected_objects)
     active = context.view_layer.objects.active
-    if active in sel:
-        sel.remove(active)
-        sel.insert(0, active)
+    sel = []
+    for o in ([active] if active is not None and active.select_get() else []) + list(context.selected_objects):
+        o = _deformed(o)
+        if o not in sel:
+            sel.append(o)
     ids = set(sel)
     out = []
     for o in sel:                                   # an object whose parent is selected too moves with it
