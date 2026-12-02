@@ -1188,6 +1188,25 @@ def looking_through(context, ob):
     return r3 is not None and r3.view_perspective == "CAMERA" and not magnify.on(area.spaces.active)
 
 
+class BLENDA4D_OT_om_tool(bpy.types.Operator):
+    """Pick a viewport tool from a manager (E, R, T as in C4D); the viewports redraw so its handles show at once"""
+    bl_idname = "blenda4d.om_tool"
+    bl_label = "Set Tool"
+    bl_options = {"INTERNAL"}
+    name: bpy.props.StringProperty(options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        area = _big_view(context)
+        if area is None:
+            return {"CANCELLED"}
+        region = next((r for r in area.regions if r.type == "WINDOW"), None)
+        with context.temp_override(area=area, region=region):
+            bpy.ops.wm.tool_set_by_id(name=self.name, space_type="VIEW_3D")
+        for a in context.screen.areas:
+            a.tag_redraw()
+        return {"FINISHED"}
+
+
 class BLENDA4D_OT_om_look_through(bpy.types.Operator):
     bl_idname = "blenda4d.om_look_through"
     bl_label = "Look Through Camera"
@@ -1689,7 +1708,7 @@ class BLENDA4D_PT_assets(roles.RolePanel, bpy.types.Panel):
             b.prop_enum(wm, "b4d_ab_tab", tab, text=label, icon=icon)
 
 
-classes = (BLENDA4D_OT_om_look_through, BLENDA4D_OT_size_step, BLENDA4D_OT_om_delete, BLENDA4D_OT_om_solo, BLENDA4D_OT_om_scroll_active, BLENDA4D_OT_om_select, BLENDA4D_OT_om_box, BLENDA4D_OT_om_divider, BLENDA4D_OT_om_drag, BLENDA4D_OT_om_rename, BLENDA4D_OT_om_fold, BLENDA4D_OT_om_expand, BLENDA4D_OT_group, BLENDA4D_OT_new_material,
+classes = (BLENDA4D_OT_om_look_through, BLENDA4D_OT_om_tool, BLENDA4D_OT_size_step, BLENDA4D_OT_om_delete, BLENDA4D_OT_om_solo, BLENDA4D_OT_om_scroll_active, BLENDA4D_OT_om_select, BLENDA4D_OT_om_box, BLENDA4D_OT_om_divider, BLENDA4D_OT_om_drag, BLENDA4D_OT_om_rename, BLENDA4D_OT_om_fold, BLENDA4D_OT_om_expand, BLENDA4D_OT_group, BLENDA4D_OT_new_material,
            BLENDA4D_OT_mat_pick, BLENDA4D_OT_mat_tag, *OM_MENUS, *AM_MENUS, *MM_MENUS, *AB_MENUS,
            *(menus.make_more(m) for m in (OM_MENUS, AM_MENUS, MM_MENUS)),
            BLENDA4D_PT_objects, BLENDA4D_PT_om_bar, BLENDA4D_PT_om_head, BLENDA4D_PT_attributes, BLENDA4D_PT_materials, BLENDA4D_PT_assets)
@@ -2504,6 +2523,10 @@ def _add_keymap():
         _keymaps.append((vkm, vkm.keymap_items.new("blenda4d.drag_copy", key, "PRESS", any=True)))
     for key in ("DEL", "BACK_SPACE"):                      # Delete and Backspace delete the selection (issue #2)
         _keymaps.append((km, km.keymap_items.new("blenda4d.om_delete", key, "PRESS")))
+    for key, tool in (("E", "builtin.move"), ("R", "builtin.rotate"), ("T", "builtin.scale")):   # C4D: anywhere, the
+        it = km.keymap_items.new("blenda4d.om_tool", key, "PRESS")                               # managers too (Discord)
+        it.properties.name = tool
+        _keymaps.append((km, it))
     for mod in ("ctrl", "oskey"):                          # Cmd/Ctrl+C and V copy and paste objects (GH #41)
         _keymaps.append((km, km.keymap_items.new("blenda4d.copy", "C", "PRESS", **{mod: True})))
         _keymaps.append((km, km.keymap_items.new("blenda4d.paste", "V", "PRESS", **{mod: True})))
