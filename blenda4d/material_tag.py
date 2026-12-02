@@ -533,6 +533,10 @@ def page_tag(col, ob, index, tag):
             sub.prop(tag, p)
     col.row(heading="Use UVW for Bump").prop(tag, "use_uvw_for_bump", text="")
     col.separator()
+    sub = col.column(align=True)                # tiling first: the setting reached for most
+    sub.prop(tag, "tiles_u")
+    sub.prop(tag, "tiles_v")
+    col.separator()
     sub = col.column(align=True)
     sub.prop(tag, "offset_u", slider=True)
     sub.prop(tag, "offset_v", slider=True)
@@ -540,9 +544,6 @@ def page_tag(col, ob, index, tag):
     sub = col.column(align=True)
     sub.prop(tag, "length_u", slider=True)
     sub.prop(tag, "length_v", slider=True)
-    sub = col.column(align=True)
-    sub.prop(tag, "tiles_u")
-    sub.prop(tag, "tiles_v")
 
 
 def page_coord(col, ob, index, tag):
