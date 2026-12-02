@@ -16,7 +16,7 @@ import bpy
 import gpu
 from gpu_extras.batch import batch_for_shader
 
-from . import roles, variations as V
+from . import inline_edit, roles, variations as V
 
 FOLDERS = (("Objects", ("OB", "LA", "CA", "CU")), ("Materials", ("MA",)), ("Collections", ("CO",)),
            ("Other", ("WO", "SC", "IM", "NT")))
@@ -844,7 +844,7 @@ class BLENDA4D_OT_var_rename_inline(bpy.types.Operator):
         e = S.edit
         if e is None:
             return {"CANCELLED"}
-        t, k, cmd = event.type, event.value, event.oskey or event.ctrl
+        t, k = event.type, event.value
         if t in {"MOUSEMOVE", "INBETWEEN_MOUSEMOVE", "TIMER", "TIMER_REPORT", "WINDOW_DEACTIVATE"}:
             return {"PASS_THROUGH"}
         if t in {"LEFTMOUSE", "RIGHTMOUSE", "MIDDLEMOUSE"} and k == "PRESS":
@@ -859,36 +859,13 @@ class BLENDA4D_OT_var_rename_inline(bpy.types.Operator):
             return {"FINISHED", "PASS_THROUGH"}
         if k != "PRESS":
             return {"RUNNING_MODAL"}
-        text, cur = e["text"], e["cursor"]
-        if t in {"RET", "NUMPAD_ENTER"}:
+        done = inline_edit.key(e, event)                 # typing, shared with the Object Manager (inline_edit.py)
+        if done == "keep":
             self._done(context, True)
             return {"FINISHED"}
-        if t == "ESC":
+        if done == "cancel":
             self._done(context, False)
             return {"CANCELLED"}
-        if t == "A" and cmd:
-            e["all"] = True
-        elif t in {"BACK_SPACE", "DEL"}:
-            if e["all"]:
-                text, cur = "", 0
-            elif t == "BACK_SPACE" and cur > 0:
-                text, cur = text[:cur - 1] + text[cur:], cur - 1
-            elif t == "DEL" and cur < len(text):
-                text = text[:cur] + text[cur + 1:]
-            e["all"] = False
-        elif t in {"LEFT_ARROW", "RIGHT_ARROW", "HOME", "END"}:
-            if e["all"]:
-                cur = 0 if t in {"LEFT_ARROW", "HOME"} else len(text)
-            else:
-                cur = {"LEFT_ARROW": max(0, cur - 1), "RIGHT_ARROW": min(len(text), cur + 1),
-                       "HOME": 0, "END": len(text)}[t]
-            e["all"] = False
-        elif event.unicode and event.unicode.isprintable() and not cmd:
-            if e["all"]:
-                text, cur = "", 0
-            text, cur = text[:cur] + event.unicode + text[cur:], cur + len(event.unicode)
-            e["all"] = False
-        e["text"], e["cursor"] = text, cur
         redraw()
         return {"RUNNING_MODAL"}                         # keys typed into the name do nothing else
 

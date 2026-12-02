@@ -45,7 +45,7 @@ def type_icon_kw(ob):
 # --- manager menus ------------------------------------------------------------------------------------------------
 I = menus.item
 OM_MENUS = [menus.simple_menu("File", [I("Merge Objects...", "wm.append", "APPEND_BLEND"), I("Save Selected Objects As...")], "om"),
-            menus.simple_menu("Edit", [I("Undo", "ed.undo"), I("Redo", "ed.redo"), menus.SEP, I("Rename...", "blenda4d.om_rename"), I("Copy", "blenda4d.copy"),
+            menus.simple_menu("Edit", [I("Undo", "ed.undo"), I("Redo", "ed.redo"), menus.SEP, I("Rename", "blenda4d.om_rename"), I("Copy", "blenda4d.copy"),
                                         I("Paste", "blenda4d.paste"), I("Delete", "blenda4d.delete"), menus.SEP,
                                         I("Select All", "object.select_all", action="SELECT"), I("Deselect All", "object.select_all", action="DESELECT")], "om"),
             menus.simple_menu("View", [I("Expand All", "blenda4d.om_expand", open=True), I("Collapse All", "blenda4d.om_expand", open=False)], "om"),
@@ -790,11 +790,20 @@ class BLENDA4D_OT_om_box(bpy.types.Operator):
 _box = []                        # the box being dragged in the Object Manager: x0, y0, x1, y1 in region pixels
 
 
+RENAMING = {}                # the Object Manager row being renamed: {"name", "area", "edit"} (om_rename)
+
+
+def _redraw_managers():
+    for w in bpy.context.window_manager.windows:
+        for a in w.screen.areas:
+            a.tag_redraw()
+
+
 class BLENDA4D_OT_om_rename(bpy.types.Operator):
     bl_idname = "blenda4d.om_rename"
     bl_label = "Rename"
-    bl_description = "Rename the active object"
-    bl_options = {"UNDO"}
+    bl_description = ("Rename the object right in its row: type the new name, Enter or a click elsewhere keeps it, "
+                      "Esc keeps the old one. Double-click a name or press F2 to start")
     name: bpy.props.StringProperty(options={"SKIP_SAVE"})
 
     @classmethod
@@ -802,21 +811,52 @@ class BLENDA4D_OT_om_rename(bpy.types.Operator):
         return roles.role(context.area) == "OBJECTS"
 
     def invoke(self, context, event):
+        from . import inline_edit
         _renamed[0] = time.monotonic()
         ob = bpy.data.objects.get(self.name) or object_at(context, event) or context.active_object
-        if ob is None:
+        if ob is None or ob.name not in [o.name for o, _d in visible_rows(context)]:
             return {"CANCELLED"}
-        self.name = ob.name
-        return context.window_manager.invoke_popup(self, width=220)
+        RENAMING.clear()
+        RENAMING.update(name=ob.name, area=context.area.as_pointer(), edit=inline_edit.start(ob.name))
+        self._area = context.area
+        context.window_manager.modal_handler_add(self)
+        _redraw_managers()
+        return {"RUNNING_MODAL"}
 
-    def draw(self, context):
-        ob = bpy.data.objects.get(self.name)
-        if ob is not None:
-            self.layout.activate_init = True
-            self.layout.prop(ob, "name", text="", **type_icon_kw(ob))
+    def _done(self, context, keep):
+        e, name = RENAMING.get("edit"), RENAMING.get("name")
+        RENAMING.clear()
+        ob = bpy.data.objects.get(name) if name else None
+        new = e["text"].strip() if e else ""
+        if keep and ob is not None and new and new != ob.name:
+            ob.name = new
+            bpy.ops.ed.undo_push(message="Rename")
+        _redraw_managers()
 
-    def execute(self, context):
-        return {"FINISHED"}
+    def modal(self, context, event):
+        from . import inline_edit
+        e = RENAMING.get("edit")
+        if e is None:
+            return {"CANCELLED"}
+        t, k = event.type, event.value
+        if t in {"MOUSEMOVE", "INBETWEEN_MOUSEMOVE", "TIMER", "TIMER_REPORT", "WINDOW_DEACTIVATE"}:
+            return {"PASS_THROUGH"}
+        if t in {"LEFTMOUSE", "RIGHTMOUSE", "MIDDLEMOUSE"} and k == "PRESS":
+            region = next((r for r in self._area.regions if r.type == "WINDOW"), None) if self._area else None
+            if region is not None and inline_edit.inside(e, event.mouse_x - region.x, event.mouse_y - region.y):
+                inline_edit.click_in(e)                # a click in the field moves the caret to the end
+                _redraw_managers()
+                return {"RUNNING_MODAL"}
+            self._done(context, True)                  # a click elsewhere keeps the name and does its own thing
+            return {"FINISHED", "PASS_THROUGH"}
+        if k != "PRESS":
+            return {"RUNNING_MODAL"}
+        done = inline_edit.key(e, event)
+        if done is not None:
+            self._done(context, done == "keep")
+            return {"FINISHED"} if done == "keep" else {"CANCELLED"}
+        _redraw_managers()
+        return {"RUNNING_MODAL"}                       # keys typed into the name do nothing else
 
 
 def _tags(ob):
@@ -2365,6 +2405,7 @@ def _draw_tree(context, region, rows, drop, shader):
     theme = context.preferences.themes[0].user_interface.wcol_regular.text
     normal = (theme[0], theme[1], theme[2], 1.0)
     kind, _sep, into = drop.partition(":") if drop else ("", "", "")
+    field = None                                         # the row being renamed: where its text field goes
     # which rows have a sibling below them (the line goes on down), level by level
     n = len(rows)
     nxt = [False] * n
@@ -2397,6 +2438,9 @@ def _draw_tree(context, region, rows, drop, shader):
             boxes.append((cx, mid, ob.b4d_om_closed))
         if kind == "INTO" and ob.name == into:
             continue                                     # the drop target's name is drawn white on black (_draw_drop)
+        if RENAMING and RENAMING["name"] == ob.name and RENAMING["area"] == context.area.as_pointer():
+            field = ((TEXT_X + d * INDENT) * u, bottom, top)  # being renamed: a text field in its row (om_rename)
+            continue
         act = context.view_layer.objects.active
         col = SELECTED_NAME if ob == act and (ob in sel or not ob.visible_get()) else OTHER_SELECTED_NAME if ob in sel \
             else PARENT_NAME if ob in parents else normal
@@ -2424,6 +2468,11 @@ def _draw_tree(context, region, rows, drop, shader):
         blf.color(fid, *col)
         blf.position(fid, x, y, 0)
         blf.draw(fid, text)
+    if field is not None:
+        from . import inline_edit
+        tx, b, t = field
+        end = max(tx + 20 * s, divider_x(context, region, rows) - 6 * s)   # stops before the dots
+        inline_edit.draw_field(RENAMING["edit"], tx - 4 * s, b + 1 * s, end, t - 1 * s, tx, size, s)
     gpu.state.blend_set("NONE")
 
 
