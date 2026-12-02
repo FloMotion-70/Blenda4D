@@ -20,7 +20,7 @@ from . import inline_edit, roles, variations as V
 
 FOLDERS = (("Objects", ("OB", "LA", "CA", "CU")), ("Materials", ("MA",)), ("Collections", ("CO",)),
            ("Other", ("WO", "SC", "IM", "NT")))
-GROUP_ORDER = ("Visibility", "Coordinates", "Materials", "Settings")
+GROUP_ORDER = ("Visibility", "Coordinates", "Materials", "Animation", "Settings")
 TREE_SHARE = 0.42
 
 
@@ -196,6 +196,8 @@ def _dots(x0, y0, x1, y1, s, color):
 def group_of(path):
     if path == V.TAGS:
         return "Materials"
+    if path == V.ANIM:
+        return "Animation"
     if path in ("location", "rotation_euler", "scale"):
         return "Coordinates"
     if path in ("hide_viewport", "hide_render", "visible_camera", "b4d_vis_editor", "b4d_vis_render", "b4d_enabled") \
@@ -592,9 +594,18 @@ def tip_for(action, scene):
             idb = V.lookup(arg[2:])
             return (getattr(idb, "name", "Item"), "The settings of this item that the variation changes. Click the box "
                                                   "to open or close it.")
+        if arg.endswith(":Animation"):
+            return ("Animation", "The keys this item plays in the variation. The variation has its own copy of them: "
+                                 "editing them here leaves Default's keys and the other variations alone. Click the box "
+                                 "to open or close it.")
         return (arg.rsplit(":", 1)[-1], "Settings of this group. Click the box to open or close it.")
     if kind == "change":
         name, setting, _icon = V.describe(arg)
+        if V.split_key(arg)[1] == V.ANIM:
+            return (f"{name} › Animation", "The keys this variation plays for the item (its value names them). Made "
+                                           "by keying while the variation is shown, by editing keys it inherited, or "
+                                           "with Add to Variation on a keyed setting. Delete or Backspace takes them "
+                                           "out: the item plays the keys of the variation above (or Default's) again.")
         return (f"{name} › {setting}", "Click to select it (Cmd, Ctrl or Shift adds more). Delete or Backspace, or "
                                        "Changes › Remove Selected Changes, takes it out of the variation, so the "
                                        "value from the variation above shows again.")

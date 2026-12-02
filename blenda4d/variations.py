@@ -22,9 +22,10 @@ import bpy
 UID = "b4d_uid"
 DEFAULT = 0
 TAGS = "@tags"                 # an object's materials and Material tag settings, as one value
+ANIM = "@anim"                 # the keys an item plays (its action), as one value: a variation can have its own
 MISSING = object()
 KINDS = {"OB": "objects", "LA": "lights", "CA": "cameras", "CU": "curves", "MA": "materials", "WO": "worlds",
-         "CO": "collections", "SC": "scenes", "IM": "images", "NT": "node_groups"}
+         "CO": "collections", "SC": "scenes", "IM": "images", "NT": "node_groups", "AC": "actions"}
 WATCHED = ("OB", "LA", "CA", "CU", "MA", "WO", "CO", "SC")      # what Record Changes looks at
 OBJECT_PROPS = ("location", "rotation_euler", "scale", "hide_viewport", "hide_render", "visible_camera", "color")
 SCENE_PROPS = ("frame_start", "frame_end", "world")
@@ -39,6 +40,7 @@ _snap = {}                     # item pointer -> {path: value}: what the scene h
 _quiet = [False]               # our own writes are not edits
 _seen = {"camera": None, "render": None}
 _ids = {}                      # "OB:uid" -> item, rebuilt when an item goes missing
+_keys = {}                     # action pointer -> its keys at the last look (_fingerprint)
 
 
 # --- the list of variations ----------------------------------------------------------------------------------------
@@ -129,7 +131,7 @@ def _put_base(scene, d):
 # --- items and values ----------------------------------------------------------------------------------------------
 
 TYPES = {"OB": "Object", "LA": "Light", "CA": "Camera", "CU": "Curve", "MA": "Material", "WO": "World",
-         "CO": "Collection", "SC": "Scene", "IM": "Image", "NT": "NodeTree"}
+         "CO": "Collection", "SC": "Scene", "IM": "Image", "NT": "NodeTree", "AC": "Action"}
 _next = [0]                    # the next free item number; 0 = not counted yet
 
 
@@ -289,6 +291,8 @@ def _tags_write(ob, value):
 def read(idb, path):
     if path == TAGS:
         return _tags_read(idb)
+    if path == ANIM:
+        return _anim_read(idb)
     try:
         v = idb.path_resolve(path)
     except (ValueError, AttributeError, KeyError, TypeError):
@@ -307,6 +311,8 @@ def read(idb, path):
 def write(idb, path, value):
     if isinstance(value, dict) and "id" in value:
         value = lookup(value["id"]) if value["id"] else None
+    if path == ANIM:
+        return _anim_write(idb, value)
     if path == TAGS:
         try:
             return _tags_write(idb, value)
@@ -331,6 +337,252 @@ def write(idb, path, value):
     elif isinstance(idb, (bpy.types.Material, bpy.types.World)):
         idb.update_tag()
     return True
+
+
+# --- animation: which keys an item plays -----------------------------------------------------------------------
+
+def anim_holder(idb):
+    """What carries an item's keys: a material's or world's node values are keyed on its node tree."""
+    if isinstance(idb, (bpy.types.Material, bpy.types.World)):
+        return idb.node_tree
+    if isinstance(idb, (bpy.types.Scene, bpy.types.Collection, bpy.types.Image, bpy.types.Action)):
+        return None
+    return idb if hasattr(idb, "animation_data") else None
+
+
+def action_of(idb):
+    h = anim_holder(idb)
+    ad = getattr(h, "animation_data", None) if h is not None else None
+    return ad.action if ad is not None else None
+
+
+def _anim_read(idb):
+    if anim_holder(idb) is None:
+        return MISSING
+    act = action_of(idb)
+    return {"id": ref_of(act) if act is not None else ""}
+
+
+def _anim_write(idb, act):
+    h = anim_holder(idb)
+    if h is None:
+        return False
+    ad = h.animation_data
+    if act is None:
+        if ad is not None and ad.action is not None:
+            ad.action = None
+    else:
+        ad = ad or h.animation_data_create()
+        if ad.action is not act:
+            ad.action = act
+        if getattr(ad, "action_slot", MISSING) is None:     # Blender 4.4+: the keys sit in a slot of the action
+            slots = list(getattr(ad, "action_suitable_slots", ()))
+            if slots:
+                ad.action_slot = slots[0]
+    h.update_tag()
+    if h is not idb:
+        idb.update_tag()
+    _frame_due[0] = True
+    return True
+
+
+_frame_due = [False]           # an item's keys changed: evaluate the frame again so its animated values show
+
+
+def _bags(act):
+    """(slot name, the channels of that slot) for every slot of an action (Blender 4.4+), or the old single list."""
+    try:
+        for layer in act.layers:
+            for strip in layer.strips:
+                for bag in strip.channelbags:
+                    yield bag.slot.identifier, bag
+    except AttributeError:
+        yield "", act
+
+
+def _action_paths(act):
+    out = set()
+    for _slot, bag in _bags(act):
+        out.update(fc.data_path for fc in bag.fcurves)
+    return out
+
+
+_KEY_FLOATS = ("co", "handle_left", "handle_right")
+_KEY_ENUMS = ("interpolation", "handle_left_type", "handle_right_type", "easing")
+
+
+def _fingerprint(act):
+    """Every key of an action, to notice an edit and to put the keys back."""
+    out = {}
+    for slot, bag in _bags(act):
+        for fc in bag.fcurves:
+            kp = fc.keyframe_points
+            n = len(kp)
+            d = {}
+            for a in _KEY_FLOATS:
+                buf = [0.0] * (2 * n)
+                kp.foreach_get(a, buf)
+                d[a] = tuple(buf)
+            for a in _KEY_ENUMS:
+                d[a] = tuple(getattr(k, a) for k in kp)
+            d["extrapolation"] = fc.extrapolation
+            out[(slot, fc.data_path, fc.array_index)] = d
+    return out
+
+
+def _restore_keys(act, fp):
+    """Put an action's keys back as they were (an edit made in a variation went to that variation's own copy)."""
+    for slot, bag in list(_bags(act)):
+        for fc in list(bag.fcurves):
+            if (slot, fc.data_path, fc.array_index) not in fp:
+                bag.fcurves.remove(fc)
+        have = {(fc.data_path, fc.array_index): fc for fc in bag.fcurves}
+        for (s, path, index), d in fp.items():
+            if s != slot:
+                continue
+            fc = have.get((path, index)) or bag.fcurves.new(path, index=index)
+            kp = fc.keyframe_points
+            n = len(d["co"]) // 2
+            kp.clear()
+            kp.add(n)
+            for a in _KEY_FLOATS:
+                kp.foreach_set(a, d[a])
+            for a in _KEY_ENUMS:
+                for k, x in zip(kp, d[a]):
+                    setattr(k, a, x)
+            fc.extrapolation = d["extrapolation"]
+            fc.update()
+
+
+def _own_copy(act, v):
+    """A copy of `act` for variation v, kept in the file while no one plays it."""
+    c = act.copy()
+    if UID in c:
+        del c[UID]                                   # the copy gets its own number; the original keeps its number
+    c.name = f"{act.name} ({v.name})"
+    c["b4d_var_copy"] = True
+    c.use_fake_user = True
+    return c
+
+
+def _referenced(scene):
+    out = set()
+    for d in [base(scene)] + [changes(v) for v in items(scene)]:
+        for k, x in d.items():
+            if split_key(k)[1] == ANIM and isinstance(x, dict) and x.get("id"):
+                out.add(x["id"])
+    return out
+
+
+def keep_actions(scene):
+    """Every set of keys some variation plays stays in the file while another variation is shown (a fake user);
+    copies no variation needs any more are deleted."""
+    refs = _referenced(scene)
+    for act in list(bpy.data.actions):
+        r = act.get(UID)
+        used = r is not None and f"AC:{r}" in refs
+        if used:
+            if not act.use_fake_user:
+                act.use_fake_user = True
+                act["b4d_var_kept"] = True
+        elif act.get("b4d_var_copy") or act.get("b4d_var_kept"):
+            if act.get("b4d_var_kept"):
+                act.use_fake_user = False
+                del act["b4d_var_kept"]
+            if act.get("b4d_var_copy"):
+                act.use_fake_user = False
+                if act.users == 0:
+                    bpy.data.actions.remove(act)
+
+
+def _anim_users(act):
+    """The watched items that play this action now."""
+    out = []
+    for k in WATCHED:
+        for idb in getattr(bpy.data, KINDS[k]):
+            if action_of(idb) == act:
+                out.append(idb)
+    return out
+
+
+def _check_keys(scene, v, allc, b):
+    """An edit to keys this variation only inherits gives it its own copy of them; the shared keys are put back, so
+    Default and the other variations keep theirs (new keys on an item without any are an ordinary change)."""
+    changed = False
+    for act in list(bpy.data.actions):
+        p = act.as_pointer()
+        now = _fingerprint(act)
+        old = _keys.get(p)
+        _keys[p] = now
+        if old is None or old == now or act.get("b4d_var_copy") and act.get("b4d_var_for") == v.uid:
+            continue
+        users = _anim_users(act)
+        if not users or "ANIMATION" not in scene.b4d_var_what:
+            continue
+        ref = ref_of(act)
+        if any(allc[v.uid].get(make_key(u, ANIM)) == {"id": ref} for u in users):
+            continue                                 # already this variation's own keys
+        c = _own_copy(act, v)
+        c["b4d_var_for"] = v.uid
+        _quiet[0] = True
+        try:
+            _restore_keys(act, old)
+            for u in users:
+                key = make_key(u, ANIM)
+                if key not in b:
+                    b[key] = {"id": ref}
+                allc[v.uid][key] = {"id": ref_of(c)}
+                _anim_write(u, c)
+                if u.as_pointer() in _snap:
+                    _snap[u.as_pointer()][ANIM] = {"id": ref_of(c)}
+        finally:
+            _quiet[0] = False
+        _keys[p] = old
+        _keys[c.as_pointer()] = _fingerprint(c)
+        changed = True
+    return changed
+
+
+def own_animation(scene, uid, idb, allc=None, b=None):
+    """Give variation uid its own copy of the keys it shows for idb. Returns False when there are none."""
+    v = find(scene, uid)
+    key = make_key(idb, ANIM) if v is not None and uid != DEFAULT else None
+    if key is None or anim_holder(idb) is None:
+        return False
+    put = allc is None
+    if put:
+        capture(scene)
+        allc, b = _all(scene), base(scene)
+    if key in allc[uid]:
+        return True
+    shown = read(idb, ANIM) if scene.b4d_var_active == uid else value_for(scene, uid, key, allc, b)
+    act = lookup(shown["id"]) if isinstance(shown, dict) and shown.get("id") else None
+    if act is None:
+        return False
+    c = _own_copy(act, v)
+    c["b4d_var_for"] = uid
+    if key not in b:                                 # no variation had its own: what it showed were Default's keys
+        b[key] = shown
+    allc[uid][key] = {"id": ref_of(c)}
+    if scene.b4d_var_active == uid:
+        _quiet[0] = True
+        try:
+            _anim_write(idb, c)
+        finally:
+            _quiet[0] = False
+    if put:
+        _put_base(scene, b)
+        _put(v, allc[uid])
+        keep_actions(scene)
+        refresh()
+        redraw()
+    return True
+
+
+def _frame_again(scene):
+    if _frame_due[0]:
+        _frame_due[0] = False
+        scene.frame_set(scene.frame_current)
 
 
 # --- which settings of an item a variation may change ----------------------------------------------------------
@@ -409,6 +661,7 @@ def paths_of(idb):
                 _simple(m, pre + ".", out, 1)
         for c in idb.constraints:
             _simple(c, 'constraints["%s"].' % _esc(c.name), out, 1)
+        out.append(ANIM)
     elif isinstance(idb, (bpy.types.Material, bpy.types.World)):
         _custom(idb, out)
         if idb.node_tree is not None:
@@ -420,6 +673,8 @@ def paths_of(idb):
                         out.append(pre + "inputs[%d].default_value" % i)
         if isinstance(idb, bpy.types.Material):
             out.append("diffuse_color")
+        if idb.node_tree is not None:
+            out.append(ANIM)
     elif isinstance(idb, bpy.types.Collection):
         out.extend(("hide_viewport", "hide_render", "hide_select"))
     elif isinstance(idb, bpy.types.Scene):
@@ -427,26 +682,21 @@ def paths_of(idb):
     else:
         _simple(idb, "", out, 1)
         _custom(idb, out)
+        if anim_holder(idb) is not None:
+            out.append(ANIM)
     return out
 
 
 def animated(idb):
     """Paths with keys or drivers."""
-    ad = getattr(idb, "animation_data", None)
+    h = anim_holder(idb)
+    ad = getattr(h, "animation_data", None) if h is not None else None
     if ad is None:
         return set()
-    out = {d.data_path for d in ad.drivers}
-    act = ad.action
-    if act is not None:
-        try:
-            for layer in act.layers:
-                for strip in layer.strips:
-                    for slot in act.slots:
-                        bag = strip.channelbag(slot)
-                        if bag is not None:
-                            out.update(fc.data_path for fc in bag.fcurves)
-        except AttributeError:
-            out.update(fc.data_path for fc in getattr(act, "fcurves", ()))
+    pre = "node_tree." if h is not idb else ""
+    out = {pre + d.data_path for d in ad.drivers}
+    if ad.action is not None:
+        out.update(pre + p for p in _action_paths(ad.action))
     return out
 
 
@@ -585,6 +835,8 @@ def activate(scene, uid, store=True):
         scene.b4d_var_active = uid
         _apply_camera(scene, camera_for(scene, uid))
         _apply_render(scene, render_for(scene, uid))
+        keep_actions(scene)
+        _frame_again(scene)
     finally:
         _quiet[0] = False
     refresh()
@@ -688,31 +940,124 @@ def _prune(scene):
     used = set()
     for v in items(scene):
         used.update(changes(v))
-    b = base(scene)
+    keyed = {split_key(k)[0] for k in used if split_key(k)[1] == ANIM}   # an item with its own keys somewhere: Default
+    b = base(scene)                                                      # keeps the values those keys drive
+    used.update(k for k in b if split_key(k)[0] in keyed)
     if any(k not in used for k in b):
         _put_base(scene, {k: x for k, x in b.items() if k in used})
+    keep_actions(scene)
 
 
 def add_change(scene, uid, idb, path):
-    """Make `path` of `idb` a change of variation `uid`, keeping the value that variation shows now."""
+    """Make `path` of `idb` a change of variation `uid`, keeping the value that variation shows now. A keyed setting
+    gives the variation its own copy of the item's keys."""
+    return add_changes(scene, uid, [(idb, SHOWN_AS.get(path, path))]) > 0
+
+
+ALWAYS = {"b4d_enabled", "b4d_vis_editor", "b4d_vis_render"}
+
+
+def _at_default(owner, name):
+    p = owner.bl_rna.properties.get(name)
+    if p is None or p.type in ("POINTER", "COLLECTION"):
+        return p is None or getattr(owner, name, None) is None
+    v = getattr(owner, name, None)
+    if getattr(p, "is_array", False):
+        return list(v) == list(p.default_array)
+    if p.type == "ENUM" and getattr(p, "is_enum_flag", False):
+        return set(v) == set(p.default_flag)
+    return v == p.default
+
+
+def _group_unused(group):
+    """True when none of a settings group's values was ever set: the object does not use that group."""
+    stored = getattr(group, "bl_system_properties_get", None)     # Blender 5: what Python settings hold
+    if stored is not None:
+        d = stored()
+        return d is None or not len(d.keys())
+    return all(_at_default(group, q.identifier) for q in group.bl_rna.properties if q.identifier != "rna_type")
+
+
+def _unused_own(x, path):
+    """One of Blenda's own settings that this object does not use (still at its default, as a deformer's settings on a
+    light): adding a whole object leaves those out. A group of settings is left out only when all of it is unused."""
+    if not path.startswith("b4d_") or path in ALWAYS or "[" in path:
+        return False
+    head, _dot, rest = path.partition(".")
+    if not rest:
+        p = x.bl_rna.properties.get(path)
+        if p is None:
+            return False
+        if p.type == "POINTER":
+            return getattr(x, path, None) is None                    # an empty link: nothing to keep
+        stored = getattr(x, "bl_system_properties_get", None)       # never set on this object: not used by it
+        if stored is not None:
+            d = stored()
+            return d is None or path not in d.keys()
+        return _at_default(x, path)
+    group = getattr(x, head, None)
+    if group is None or "." in rest or not hasattr(group, "bl_rna"):
+        return False
+    key = (x.as_pointer(), head)
+    if key not in _unused_cache:
+        _unused_cache[key] = _group_unused(group)
+    return _unused_cache[key]
+
+
+_unused_cache = {}
+
+
+def element_paths(idb):
+    """Every setting of an item a variation can keep, for adding the whole item: its keys as one value, not the
+    keyed settings one by one. An object brings its light, camera or spline settings along."""
+    out = []
+    _unused_cache.clear()
+    for x in [idb] + ([idb.data] if isinstance(idb, bpy.types.Object) and kind_of(getattr(idb, "data", None)) in
+                      ("LA", "CA", "CU") else []):
+        skip = animated(x)
+        out.extend((x, p) for p in paths_of(x) if p not in skip and (p != ANIM or action_of(x) is not None)
+                   and not _unused_own(x, p))
+    return out
+
+
+def add_changes(scene, uid, pairs):
+    """Add (item, path) pairs to variation uid at once. Returns how many were added."""
     v = find(scene, uid)
-    path = SHOWN_AS.get(path, path)
-    key = make_key(idb, path) if v is not None and uid != DEFAULT else None
-    if key is None or path in animated(idb):
-        return False
-    live = read(idb, path)
-    if live is MISSING:
-        return False
+    if v is None or uid == DEFAULT:
+        return 0
     capture(scene)
     allc, b = _all(scene), base(scene)
-    if key not in b:
-        b[key] = live
+    added = 0
+    for idb, path in pairs:
+        if path == ANIM or path in animated(idb):
+            added += own_animation(scene, uid, idb, allc, b)
+            continue
+        key = make_key(idb, path)
+        live = read(idb, path) if key is not None else MISSING
+        if live is MISSING or key in allc[uid]:
+            continue
+        if key not in b:
+            b[key] = live
+        allc[uid][key] = live if scene.b4d_var_active == uid else value_for(scene, uid, key, allc, b)
+        added += 1
+    if added:
         _put_base(scene, b)
-    allc[uid][key] = live if scene.b4d_var_active == uid else value_for(scene, uid, key, allc, b)
-    _put(v, allc[uid])
+        _put(v, allc[uid])
+        keep_actions(scene)
     refresh()
     redraw()
-    return True
+    return added
+
+
+def keys_of_items(scene, uid, idbs):
+    """The changes variation uid keeps for these items (and an object's light, camera or spline settings)."""
+    refs = set()
+    for idb in idbs:
+        refs.add(ref_of(idb))
+        if isinstance(idb, bpy.types.Object) and kind_of(getattr(idb, "data", None)) in ("LA", "CA", "CU"):
+            refs.add(ref_of(idb.data))
+    v = find(scene, uid)
+    return [k for k in (changes(v) if v is not None else {}) if split_key(k)[0] in refs]
 
 
 def remove_change(scene, uid, keys):
@@ -773,6 +1118,7 @@ def refresh():
     """Look at the scene again, so the next edit is measured from here."""
     _snap.clear()
     _ids.clear()
+    _keys.clear()
     _next[0] = 0
     scene = bpy.context.scene
     if scene is None or not hasattr(scene, "b4d_variations") or not recording(scene):
@@ -780,6 +1126,9 @@ def refresh():
     for k in WATCHED:
         for idb in getattr(bpy.data, KINDS[k]):
             _snap[idb.as_pointer()] = snapshot(idb)
+    _keys.clear()
+    for act in bpy.data.actions:
+        _keys[act.as_pointer()] = _fingerprint(act)
     _seen["camera"], _seen["render"] = scene.camera, _render_name(scene)
 
 
@@ -796,6 +1145,11 @@ def _record(scene, v, idb, old, new, allc, b):
             b[key] = was
         allc[v.uid][key] = x
         changed = True
+        if path == ANIM:                               # keys made here: Default keeps the values they now drive
+            for gone, y in old.items():
+                k2 = make_key(idb, gone)
+                if gone not in new and k2 not in b:
+                    b[k2] = y
     return changed
 
 
@@ -812,7 +1166,7 @@ def sweep(scene=None):
         return
     v = active(scene)
     allc, b = _all(scene), base(scene)
-    changed = False
+    changed = _check_keys(scene, v, allc, b)
     for k in WATCHED:
         for idb in getattr(bpy.data, KINDS[k]):
             p = idb.as_pointer()
@@ -824,6 +1178,7 @@ def sweep(scene=None):
     if changed:
         _put_base(scene, b)
         _put(v, allc[v.uid])
+        keep_actions(scene)
         redraw()
 
 
@@ -852,6 +1207,9 @@ def _on_update(scene, depsgraph):
     v = active(scene)
     allc, b = None, None
     changed = False
+    if any(isinstance(getattr(up.id, "original", up.id), bpy.types.Action) for up in depsgraph.updates):
+        allc, b = _all(scene), base(scene)
+        changed |= _check_keys(scene, v, allc, b)
     for up in depsgraph.updates:
         idb = getattr(up.id, "original", up.id)
         if kind_of(idb) not in WATCHED:
@@ -878,6 +1236,7 @@ def _on_update(scene, depsgraph):
     if changed and allc is not None:
         _put_base(scene, b)
         _put(v, allc[v.uid])
+        keep_actions(scene)
     if changed:
         redraw()
     if not _sweep_due[0] and not bpy.app.background:
@@ -1049,7 +1408,8 @@ class BLENDA4D_OT_var_button(bpy.types.Operator):
     bl_idname = "blenda4d.var_button"
     bl_label = "Add to Variation"
     bl_description = ("Keep this setting per variation: the variation shown now gets its own value for it, and "
-                      "switching to another variation shows that one's value")
+                      "switching to another variation shows that one's value. On a keyed setting the variation gets "
+                      "its own copy of the item's keys, to change without touching Default's")
     bl_options = {"REGISTER", "UNDO"}
     remove: bpy.props.BoolProperty(options={"SKIP_SAVE"})
 
@@ -1057,7 +1417,8 @@ class BLENDA4D_OT_var_button(bpy.types.Operator):
     def description(cls, context, props):
         if props.remove:
             return ("Stop keeping this setting per variation: the variation shown now gives up its own value, and the "
-                    "value of the variation above it (or Default's) shows again")
+                    "value of the variation above it (or Default's) shows again. On a keyed setting it gives up its "
+                    "own keys and plays the inherited ones again")
         return cls.bl_description
 
     @classmethod
@@ -1071,10 +1432,12 @@ class BLENDA4D_OT_var_button(bpy.types.Operator):
             return {"CANCELLED"}
         scene = context.scene
         idb, path = hit
+        if path in animated(idb):                      # a keyed setting: the variation's own keys, as a whole
+            path = ANIM
         if self.remove:
             remove_change(scene, scene.b4d_var_active, [make_key(idb, path)])
         elif not add_change(scene, scene.b4d_var_active, idb, path):
-            self.report({"INFO"}, "This setting cannot change per variation (it may be animated)")
+            self.report({"INFO"}, "This setting cannot change per variation")
             return {"CANCELLED"}
         return {"FINISHED"}
 
@@ -1086,7 +1449,7 @@ def _button_menu(self, context):
     hit = keys_of_button(context)
     if hit is None:
         return
-    key = make_key(hit[0], hit[1])
+    key = make_key(hit[0], ANIM if hit[1] in animated(hit[0]) else hit[1])
     owned = key in changes(active(s))
     self.layout.separator()
     if owned:
@@ -1094,6 +1457,109 @@ def _button_menu(self, context):
         op.remove = True
     else:
         self.layout.operator("blenda4d.var_button", text="Add to Variation", icon="ADD")
+
+
+# --- whole objects and materials: right-click in the Object and Material Managers, or drag into the Variations ------
+
+def _picked(context, what):
+    if what == "MATERIAL":
+        from . import matman
+        m = matman.current(context)
+        return [m] if m is not None else []
+    obs = list(context.selected_objects)
+    if what == "CHILDREN":
+        obs += [c for o in list(obs) for c in o.children_recursive if c not in obs]
+    return obs
+
+
+class BLENDA4D_OT_var_items(bpy.types.Operator):
+    bl_idname = "blenda4d.var_items"
+    bl_label = "Add to Variation"
+    bl_options = {"REGISTER", "UNDO"}
+    what: bpy.props.EnumProperty(items=(("OBJECTS", "Objects", ""), ("CHILDREN", "With Children", ""),
+                                        ("MATERIAL", "Material", "")), options={"SKIP_SAVE"})
+    remove: bpy.props.BoolProperty(options={"SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, props):
+        thing = "material" if props.what == "MATERIAL" else "selected objects"
+        if props.remove:
+            return (f"Take the {thing} out of the variation shown now: every setting it kept for them goes back to the "
+                    "value of the variation above it (or Default's). Pick a variation other than Default first")
+        more = " and every object under them" if props.what == "CHILDREN" else ""
+        keys = "its node settings and keys" if props.what == "MATERIAL" else \
+            "position, visibility, materials, tags, settings and keys"
+        return (f"Keep every setting of the {thing}{more} per variation: the variation shown now gets its own copy of "
+                f"their {keys}, so you can change them there without touching Default or the other variations. "
+                "Pick a variation other than Default first (Variations tab, next to Attributes)")
+
+    @classmethod
+    def poll(cls, context):
+        s = context.scene
+        if not (hasattr(s, "b4d_variations") and in_use(s) and s.b4d_var_active != DEFAULT):
+            cls.poll_message_set("Show a variation other than Default first (Variations tab)")
+            return False
+        return True
+
+    def execute(self, context):
+        scene = context.scene
+        idbs = _picked(context, self.what)
+        if not idbs:
+            return {"CANCELLED"}
+        if self.remove:
+            keys = keys_of_items(scene, scene.b4d_var_active, idbs)
+            if keys:
+                remove_change(scene, scene.b4d_var_active, keys)
+            return {"FINISHED"}
+        n = add_changes(scene, scene.b4d_var_active, [pair for idb in idbs for pair in element_paths(idb)])
+        self.report({"INFO"}, f"{n} settings added to {active(scene).name}")
+        return {"FINISHED"}
+
+
+def _om_menu(self, context):
+    lay = self.layout
+    lay.separator()
+    lay.operator("blenda4d.var_items", text="Add to Variation", icon="ADD").what = "OBJECTS"
+    lay.operator("blenda4d.var_items", text="Add to Variation with Children", icon="ADD").what = "CHILDREN"
+    op = lay.operator("blenda4d.var_items", text="Remove from Variation", icon="X")
+    op.what, op.remove = "OBJECTS", True
+
+
+def _mm_menu(self, context):
+    lay = self.layout
+    lay.separator()
+    lay.operator("blenda4d.var_items", text="Add to Variation", icon="ADD").what = "MATERIAL"
+    op = lay.operator("blenda4d.var_items", text="Remove from Variation", icon="X")
+    op.what, op.remove = "MATERIAL", True
+
+
+MENUS = (("BLENDA4D_MT_om_context", _om_menu), ("BLENDA4D_MT_mm_context", _mm_menu))
+
+
+def managers_drop():
+    from . import managers
+    return managers.OM_DROP
+
+
+def drop_objects(context, objs, event):
+    """Objects dragged out of the Object Manager and let go over the Variations: every setting of them goes to the
+    variation under the pointer, or to the one shown. Returns True when it took the drop."""
+    from . import variations_ui as U
+    scene = context.scene
+    for a in context.window.screen.areas:
+        r = next((x for x in a.regions if x.type == "WINDOW"), None)
+        if r is None or not U.shows(a) or not (r.x <= event.mouse_x < r.x + r.width and r.y <= event.mouse_y < r.y + r.height):
+            continue
+        hit = U._at(event.mouse_x - r.x, event.mouse_y - r.y)
+        uid = scene.b4d_var_active
+        if hit is not None and hit[0] == "row" and 0 <= hit[1] < len(items(scene)):
+            uid = items(scene)[hit[1]].uid
+        if uid == DEFAULT:
+            return True                                # Default keeps everything already
+        add_changes(scene, uid, [pair for o in objs for pair in element_paths(o)])
+        bpy.ops.ed.undo_push(message="Add to Variation")
+        return True
+    return False
 
 
 # --- the Variations tab ----------------------------------------------------------------------------------------------
@@ -1107,6 +1573,8 @@ def describe(key):
             "CO": "OUTLINER_COLLECTION", "SC": "SCENE_DATA"}.get(ref.split(":")[0], "DOT")
     if path == TAGS:
         return name, "Materials", icon
+    if path == ANIM:
+        return name, "Animation", icon
     nice = {"location": "Position", "rotation_euler": "Rotation", "scale": "Scale", "hide_viewport": "Hidden in Viewport",
             "hide_render": "Hidden in Renders", "b4d_vis_editor": "Visible in Editor", "b4d_vis_render": "Visible in Renderer",
             "b4d_enabled": "Enabled", "color": "Color"}
@@ -1158,6 +1626,8 @@ def draw(layout, context):
 def category(key):
     """Which Record setting covers a change."""
     ref, path = split_key(key)
+    if path == ANIM:
+        return "ANIMATION"
     if ref.startswith("MA:") or path == TAGS:
         return "MATERIALS"
     if path in ("location", "rotation_euler", "scale"):
@@ -1188,11 +1658,13 @@ class BLENDA4D_OT_var_move(bpy.types.Operator):
 
 
 classes = (BLENDA4D_Variation, BLENDA4D_OT_var_switch, BLENDA4D_OT_var_new, BLENDA4D_OT_var_delete,
-           BLENDA4D_OT_var_remove_change, BLENDA4D_OT_var_button, BLENDA4D_OT_var_move)
+           BLENDA4D_OT_var_remove_change, BLENDA4D_OT_var_button, BLENDA4D_OT_var_move, BLENDA4D_OT_var_items)
 WHAT = (("TRANSFORM", "Position, Rotation, Scale", "Record moving, turning and scaling"),
         ("VISIBILITY", "Visibility", "Record the visibility dots, Enabled and hiding"),
         ("MATERIALS", "Materials", "Record materials, Material tags and material settings"),
         ("SETTINGS", "Other Settings", "Record every other setting of objects, lights, cameras and the world"),
+        ("ANIMATION", "Animation", "Record keys: keys made while a variation is shown are its own, and editing keys "
+                                   "it inherits gives it its own copy of them"),
         ("CAMERA", "Camera", "Record which camera the scene renders through"),
         ("RENDER", "Render Setting", "Record which render setting is used"))
 HANDLERS = ((bpy.app.handlers.depsgraph_update_post, _on_update), (bpy.app.handlers.load_post, _on_load),
@@ -1228,6 +1700,12 @@ def register():
         if fn not in h:
             h.append(fn)
     bpy.types.UI_MT_button_context_menu.append(_button_menu)
+    for name, fn in MENUS:
+        m = getattr(bpy.types, name, None)
+        if m is not None:
+            m.append(fn)
+    if drop_objects not in managers_drop():
+        managers_drop().append(drop_objects)
     from . import variations_ui
     variations_ui.register()
     from . import managers
@@ -1241,6 +1719,15 @@ def unregister():
     from . import managers
     managers.VARIATIONS_PAGE[:] = []
     bpy.types.UI_MT_button_context_menu.remove(_button_menu)
+    for name, fn in MENUS:
+        m = getattr(bpy.types, name, None)
+        if m is not None:
+            try:
+                m.remove(fn)
+            except ValueError:
+                pass
+    if drop_objects in managers_drop():
+        managers_drop().remove(drop_objects)
     for h, fn in HANDLERS:
         if fn in h:
             h.remove(fn)
