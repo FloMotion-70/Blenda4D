@@ -30,11 +30,19 @@ def _pkg_id():
 
 
 def _version(text):
+    """'0.1.58' -> (0, 1, 58, 0); a point release '0.1.58+1' -> (0, 1, 58, 1). Blender only allows three numbers,
+    so a fourth goes after a '+', and it sorts after 0.1.58 and before 0.1.59."""
+    main, _, extra = str(text).replace("-", "+").partition("+")
     out = []
-    for part in str(text).split("."):
+    for part in (main.split(".") + ["0", "0", "0"])[:3] + [extra or "0"]:
         digits = "".join(ch for ch in part if ch.isdigit())
         out.append(int(digits) if digits else 0)
     return tuple(out)
+
+
+def shown(text):
+    """The version as people read it: '0.1.58+1' is shown as 0.1.58.1."""
+    return str(text).replace("+", ".")
 
 
 def installed():
@@ -130,7 +138,7 @@ def draw(layout):
     """The top bar's update button, when there is a newer version."""
     new = available()
     if new:
-        layout.operator("blenda4d.update", text=f"Update to {new}", icon="IMPORT")
+        layout.operator("blenda4d.update", text=f"Update to {shown(new)}", icon="IMPORT")
         layout.separator(factor=1.0)
 
 
@@ -164,7 +172,7 @@ def _tell(context, text, icon="INFO", new=None):
     def draw(self, _context):
         self.layout.label(text=text)
         if new:
-            self.layout.operator("blenda4d.update", text=f"Update to {new}", icon="IMPORT")
+            self.layout.operator("blenda4d.update", text=f"Update to {shown(new)}", icon="IMPORT")
     try:
         context.window_manager.popup_menu(draw, title="Blenda 4D", icon=icon)
     except (RuntimeError, AttributeError):
@@ -198,9 +206,9 @@ class BLENDA4D_OT_check_updates(bpy.types.Operator):
         context.window_manager.event_timer_remove(self._timer)
         new = available()
         if new:
-            _tell(context, f"Blenda 4D {new} is available (you have {installed()}).", "IMPORT", new)
+            _tell(context, f"Blenda 4D {shown(new)} is available (you have {shown(installed())}).", "IMPORT", new)
         else:
-            _tell(context, f"You are up to date: Blenda 4D {installed()}.", "CHECKMARK")
+            _tell(context, f"You are up to date: Blenda 4D {shown(installed())}.", "CHECKMARK")
         for w in context.window_manager.windows:
             for a in w.screen.areas:
                 a.tag_redraw()
@@ -210,12 +218,12 @@ class BLENDA4D_OT_check_updates(bpy.types.Operator):
 def draw_prefs(layout):
     """Blenda 4D's add-on settings: the version, Check for Updates, and Update when there is a newer one."""
     row = layout.row(align=True)
-    row.label(text=f"Installed: {installed()}", icon="INFO")
+    row.label(text=f"Installed: {shown(installed())}", icon="INFO")
     if not hasattr(bpy.types, "BLENDA4D_OT_check_updates"):     # Blenda mode is off: its commands are not loaded
         return
     new = available()
     if new:                                               # found one: the button installs it
-        row.operator("blenda4d.update", text=f"Update to {new}", icon="IMPORT")
+        row.operator("blenda4d.update", text=f"Update to {shown(new)}", icon="IMPORT")
     else:
         row.operator("blenda4d.check_updates", text="Check for Updates", icon="FILE_REFRESH")
 

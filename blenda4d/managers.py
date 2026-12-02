@@ -1326,14 +1326,33 @@ def page_basic(col, ob):
     col.prop(ob, "show_in_front", text="X-Ray")
 
 
+_PRS = (("b4d_pos", "P"), ("b4d_rot", "R"), ("b4d_scale", "S"))
+
+
+def _coord_cell(row, ob, prop, label, i):
+    """One field of the Transform grid: key dot, label, value, the way the Coordinates page lays them out."""
+    cell = row.row(align=True)
+    cell.use_property_split = False
+    cell.prop_decorator(ob, prop, index=i)
+    lab = cell.row(align=True)
+    lab.ui_units_x = 1.9                       # room for "P . X" whatever the panel's width
+    lab.label(text=f"{label} . {'XYZ'[i]}")
+    cell.prop(ob, prop, index=i, text="")
+
+
 def page_coord(col, ob):
-    _vec(col, ob, "b4d_pos", "P")
-    col.separator()
-    _vec(col, ob, "b4d_scale", "S")
-    col.separator()
-    _vec(col, ob, "b4d_rot", "R")
-    col.separator()
-    col.prop(ob, "rotation_mode", text="Rotation Order")
+    head, body = col.panel("b4d_coord_transform", default_closed=False)
+    head.label(text="TRANSFORM")
+    if body is None:
+        return
+    # P, R and S side by side. Each is built as its own column, so Tab goes down P.X, P.Y, P.Z, then on to R and S
+    row = body.row(align=False)
+    for prop, label in _PRS:
+        c = row.column(align=True)
+        for i in range(3):
+            _coord_cell(c, ob, prop, label, i)
+    body.separator()
+    body.prop(ob, "rotation_mode", text="Rotation Order")
 
 
 def prim_kind(ob):
