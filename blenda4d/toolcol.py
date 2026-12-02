@@ -483,10 +483,14 @@ class BLENDA4D_OT_toolcol(bpy.types.Operator):
             _state["scroll"] = min(max(_state["scroll"] + step, 0.0), _state["max_scroll"])
             _redraw(self._window)
             return {"RUNNING_MODAL"}
-        if event.type == "TIMER" and self._timer is not None and self._down and time.time() - self._down[1] > strip.HOLD_SECONDS:
-            members = self._down[0]["members"]
+        held = bool(self._down) and len(self._down[0]["members"]) > 1 and time.time() - self._down[1] > strip.HOLD_SECONDS
+        if event.type == "LEFTMOUSE" and event.value == "RELEASE" and self._down and (held or box is None or box[4].get("label") != self._down[0].get("label")):
+            members, it = self._down[0]["members"], self._down[0]
             self._release(context)
-            self._end()
+            if box is None or box[4].get("label") != it.get("label"):            # GH #45: let go off the button, nothing happens
+                _redraw(self._window)
+                return {"RUNNING_MODAL"}
+            self._end()                                    # held: the list opens on the release, so it picks nothing
             from . import modeltools
             modeltools.open_menu(members)
             return {"FINISHED"}

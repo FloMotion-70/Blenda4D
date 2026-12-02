@@ -309,20 +309,26 @@ class BLENDA4D_OT_strip_click(bpy.types.Operator):
         if not many:
             return self._run(context, it)
         self.t0 = time.time()
+        self.held = False
         self.timer = context.window_manager.event_timer_add(0.03, window=context.window)
         context.window_manager.modal_handler_add(self)
         return {"RUNNING_MODAL"}
 
     def modal(self, context, event):
         it = self.box[4]
-        if event.type == "TIMER" and time.time() - self.t0 > HOLD_SECONDS and not self.corner:
-            self._end(context)
-            return self._menu(context, it)
+        if event.type == "TIMER" and time.time() - self.t0 > HOLD_SECONDS:
+            self.held = True                              # GH #45: the list opens when the button is let go, not now
         if event.type == "LEFTMOUSE" and event.value == "RELEASE":
             self._end(context)
-            # the corner mark, clicked: the list opens on the release, so the release picks nothing and it stays open
-            return self._menu(context, it) if self.corner else self._run(context, it)
-        if event.type in {"RIGHTMOUSE", "ESC"} or time.time() - self.t0 > 2.0:
+            x0, y0, x1, y1 = self.box[:4]
+            if not (x0 <= event.mouse_region_x <= x1 and y0 <= event.mouse_region_y <= y1):
+                _state["pressed"] = None                  # let go off the button: nothing happens
+                _redraw(context)
+                return {"CANCELLED"}
+            # Blender's list picks its highlighted entry on the next release; opening it on the release (held, or
+            # the corner mark clicked) means that release is spent, so the list stays open until an entry is clicked
+            return self._menu(context, it) if (self.corner or self.held) else self._run(context, it)
+        if event.type in {"RIGHTMOUSE", "ESC"}:
             self._end(context)
             return {"CANCELLED"}
         return {"RUNNING_MODAL"}
