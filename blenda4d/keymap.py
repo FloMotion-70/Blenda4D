@@ -10,11 +10,12 @@ Blender switch puts back the key map that was chosen before. Choosing another ke
 mode is on is respected: the Blender switch then leaves that choice alone. With "Use the Blenda 4D Key Map" off in
 the add-on's preferences, the key map is never switched."""
 import json
+import math
 import os
 
 import bpy
 from bpy_extras import view3d_utils
-from mathutils import Quaternion, Vector
+from mathutils import Matrix, Quaternion, Vector
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keymap_preset")
 NAME = "Blenda_4D"                          # file name = key configuration name; listed as "Blenda 4D"
@@ -116,6 +117,18 @@ class BLENDA4D_OT_raycast_navigation(bpy.types.Operator):
         self._prev_y = 0
         self._orbit_pivot = None
         self._zoom_target = None
+        self._cam = None
+        self._cam_pan_distance = 10.0
+        self._orig_cam = None
+        self._cam_moved = False
+
+    def _active_camera(self, context):
+        rv3d = context.region_data
+        sp = context.space_data
+        if rv3d is None or sp is None or sp.type != "VIEW_3D" or rv3d.view_perspective != "CAMERA":
+            return None
+        cam = sp.camera if sp.use_local_camera else context.scene.camera
+        return cam if cam is not None and cam.type == "CAMERA" else None
 
     def _begin_mode(self, context, event, mode, button):
         self._mode = mode
@@ -127,6 +140,31 @@ class BLENDA4D_OT_raycast_navigation(bpy.types.Operator):
             event.mouse_x - context.region.x,
             event.mouse_y - context.region.y,
         )
+
+        rv3d = context.region_data
+        sp = context.space_data
+        cam = self._active_camera(context)
+        self._cam = cam if (cam is not None and sp is not None and sp.lock_camera) else None
+
+        if self._cam is not None:
+            if self._orig_cam is None or self._orig_cam[0] != self._cam:
+                self._orig_cam = (self._cam, self._cam.matrix_world.copy(), self._cam.data.ortho_scale)
+            context.view_layer.update()
+            rv3d.update()
+
+        if cam is not None and self._cam is None and mode == "ORBIT":
+            # Unlocked camera view: leave camera view from its exact pose and orbit around the raycast point.
+            hit_point = get_raycast_point(context, mouse_region_pos, fallback_distance=self.fallback_distance)
+            cam_pos, cam_rot, _cam_scale = cam.matrix_world.decompose()
+            dist = max((hit_point - cam_pos).length, 0.1) if hit_point is not None else self.fallback_distance
+            forward = cam_rot @ Vector((0.0, 0.0, -1.0))
+            rv3d.view_perspective = "PERSP"
+            rv3d.view_rotation = cam_rot
+            rv3d.view_distance = dist
+            rv3d.view_location = cam_pos + forward * dist
+            if hit_point is not None:
+                self._orbit_pivot = hit_point
+            return
 
         if mode == "ORBIT":
             hit_point = get_raycast_point(
@@ -144,6 +182,14 @@ class BLENDA4D_OT_raycast_navigation(bpy.types.Operator):
             )
             if hit_point is not None:
                 self._zoom_target = hit_point
+        elif mode == "PAN" and self._cam is not None:
+            hit_point = get_raycast_point(
+                context,
+                mouse_region_pos,
+                fallback_distance=self.fallback_distance,
+            )
+            cam_pos = self._cam.matrix_world.translation
+            self._cam_pan_distance = (hit_point - cam_pos).length if hit_point is not None else self.fallback_distance
 
     def _rotate_around_pivot(self, rv3d, pivot, dx, dy):
         if rv3d.lock_rotation:
@@ -213,6 +259,99 @@ class BLENDA4D_OT_raycast_navigation(bpy.types.Operator):
         rv3d.view_location = new_view_location
         rv3d.view_distance = new_view_distance
 
+    def _rotate_camera_around_pivot(self, cam, pivot, dx, dy):
+        cam_pos, cam_rot, cam_scale = cam.matrix_world.decompose()
+
+        yaw_quat = Quaternion((0.0, 0.0, 1.0), -dx * self.orbit_sensitivity)
+        local_x = cam_rot @ Vector((1.0, 0.0, 0.0))
+        pitch_quat = Quaternion(local_x, -dy * self.orbit_sensitivity)
+
+        delta_quat = pitch_quat @ yaw_quat
+        new_rot = (delta_quat @ cam_rot).normalized()
+        new_pos = pivot + (delta_quat @ (cam_pos - pivot))
+
+        cam.matrix_world = Matrix.LocRotScale(new_pos, new_rot, cam_scale)
+        self._cam_moved = True
+
+    def _pan_camera(self, cam, dx, dy):
+        cam_pos, cam_rot, cam_scale = cam.matrix_world.decompose()
+        right = cam_rot @ Vector((1.0, 0.0, 0.0))
+        up = cam_rot @ Vector((0.0, 1.0, 0.0))
+
+        base_dist = cam.data.ortho_scale if cam.data.type == "ORTHO" else self._cam_pan_distance
+        scale = max(base_dist, 0.1) * self.pan_sensitivity
+        offset = (-right * dx * scale) + (-up * dy * scale)
+
+        cam.matrix_world = Matrix.LocRotScale(cam_pos + offset, cam_rot, cam_scale)
+        self._cam_moved = True
+
+    def _zoom_camera_toward_target(self, cam, target, dx, dy):
+        zoom_delta = (dx - dy) * self.zoom_sensitivity
+        step_fraction = max(-0.25, min(0.25, zoom_delta))
+
+        cam_pos, cam_rot, cam_scale = cam.matrix_world.decompose()
+
+        if cam.data.type == "ORTHO":
+            old_scale = max(cam.data.ortho_scale, 0.01)
+            new_scale = max(0.01, old_scale * (1.0 - step_fraction))
+            scale_change = 1.0 - (new_scale / old_scale)
+            forward = cam_rot @ Vector((0.0, 0.0, -1.0))
+            to_target = target - cam_pos
+            lateral = to_target - forward * to_target.dot(forward)
+            cam.data.ortho_scale = new_scale
+            cam.matrix_world = Matrix.LocRotScale(cam_pos + lateral * scale_change, cam_rot, cam_scale)
+            self._cam_moved = True
+            return
+
+        to_target = target - cam_pos
+        dist_to_target = to_target.length
+        if dist_to_target < 1e-5:
+            return
+
+        min_clearance = 0.02
+        max_step_dist = max(0.0, dist_to_target - min_clearance)
+        move_dist = dist_to_target * step_fraction
+        if move_dist > 0.0:
+            move_dist = min(move_dist, max_step_dist)
+
+        new_pos = cam_pos + to_target.normalized() * move_dist
+        cam.matrix_world = Matrix.LocRotScale(new_pos, cam_rot, cam_scale)
+        self._cam_moved = True
+
+    def _pan_camera_frame(self, region, rv3d, dx, dy):
+        fac = ((math.sqrt(2.0) + rv3d.view_camera_zoom / 50.0) ** 2) / 4.0
+        ox, oy = rv3d.view_camera_offset
+        rv3d.view_camera_offset = (
+            ox - dx / max(1.0, 2.0 * fac * region.width),
+            oy - dy / max(1.0, 2.0 * fac * region.height),
+        )
+
+    def _zoom_camera_frame(self, rv3d, dx, dy):
+        zoom_delta = (dx - dy) * self.zoom_sensitivity
+        step_fraction = max(-0.25, min(0.25, zoom_delta))
+        fac = ((math.sqrt(2.0) + rv3d.view_camera_zoom / 50.0) ** 2) / 4.0
+        new_fac = max(0.05, min(200.0, fac * (1.0 + step_fraction)))
+        rv3d.view_camera_zoom = max(-30.0, min(600.0, 50.0 * (2.0 * math.sqrt(new_fac) - math.sqrt(2.0))))
+
+    def _finish_camera(self, context):
+        if not self._cam_moved or self._orig_cam is None:
+            return
+        from . import magnify
+        if not magnify.on(context.space_data):
+            bpy.ops.ed.undo_push(message="Move Camera")
+
+    def _cancel_camera(self, context):
+        if self._orig_cam is None:
+            return
+        cam, mat, ortho_scale = self._orig_cam
+        try:
+            cam.matrix_world = mat
+            cam.data.ortho_scale = ortho_scale
+        except ReferenceError:
+            pass
+        if context.area is not None:
+            context.area.tag_redraw()
+
     def invoke(self, context, event):
         if context.area is None or context.area.type != "VIEW_3D" or context.region is None or context.region_data is None:
             return {"CANCELLED"}
@@ -231,6 +370,7 @@ class BLENDA4D_OT_raycast_navigation(bpy.types.Operator):
             return {"CANCELLED"}
 
         if event.type == "ESC" and event.value == "PRESS":
+            self._cancel_camera(context)
             return {"CANCELLED"}
 
         if event.alt and event.value == "PRESS" and event.type in ("LEFTMOUSE", "MIDDLEMOUSE", "RIGHTMOUSE"):
@@ -247,17 +387,31 @@ class BLENDA4D_OT_raycast_navigation(bpy.types.Operator):
             self._prev_x = event.mouse_x
             self._prev_y = event.mouse_y
 
-            if self._mode == "ORBIT" and self._orbit_pivot is not None:
-                self._rotate_around_pivot(rv3d, self._orbit_pivot, dx, dy)
-            elif self._mode == "PAN":
-                self._pan_view(rv3d, dx, dy)
-            elif self._mode == "ZOOM" and self._zoom_target is not None:
-                self._zoom_toward_target(rv3d, self._zoom_target, dx, dy)
+            if self._cam is not None:
+                if self._mode == "ORBIT" and self._orbit_pivot is not None:
+                    self._rotate_camera_around_pivot(self._cam, self._orbit_pivot, dx, dy)
+                elif self._mode == "PAN":
+                    self._pan_camera(self._cam, dx, dy)
+                elif self._mode == "ZOOM" and self._zoom_target is not None:
+                    self._zoom_camera_toward_target(self._cam, self._zoom_target, dx, dy)
+            elif rv3d.view_perspective == "CAMERA":
+                if self._mode == "PAN" and context.region is not None:
+                    self._pan_camera_frame(context.region, rv3d, dx, dy)
+                elif self._mode == "ZOOM":
+                    self._zoom_camera_frame(rv3d, dx, dy)
+            else:
+                if self._mode == "ORBIT" and self._orbit_pivot is not None:
+                    self._rotate_around_pivot(rv3d, self._orbit_pivot, dx, dy)
+                elif self._mode == "PAN":
+                    self._pan_view(rv3d, dx, dy)
+                elif self._mode == "ZOOM" and self._zoom_target is not None:
+                    self._zoom_toward_target(rv3d, self._zoom_target, dx, dy)
 
             context.area.tag_redraw()
             return {"RUNNING_MODAL"}
 
         if event.type == self._active_button and event.value == "RELEASE":
+            self._finish_camera(context)
             return {"FINISHED"}
 
         return {"RUNNING_MODAL"}

@@ -244,6 +244,199 @@ def s_alt_zoom_check():
     loc2, rot2, dist2 = STATE["k2"]
     check((r.view_location - loc2).length < 1e-4 and r.view_rotation.rotation_difference(rot2).angle < 1e-4
           and abs(r.view_distance - dist2) < 1e-4, "2 behaves identically to Alt+RMB (zoom)")
+    # --- Looking through an active camera with Lock Camera to View ---
+    sp = view_area().spaces.active
+    r.view_perspective = "CAMERA"
+    sp.lock_camera = True
+    view_area().tag_redraw()
+
+
+@step
+def s_cam_start():
+    cam = bpy.context.scene.camera
+    bpy.context.view_layer.update()
+    r3d().update()
+    STATE["cam_base"] = cam.matrix_world.copy()
+    bpy.ops.ed.undo_push(message="Camera Test Baseline")
+    ev("MOUSEMOVE", "NOTHING")
+    ev("THREE", "PRESS")
+
+
+@step
+def s_cam_orbit_move():
+    for i in range(1, 6):
+        ev("MOUSEMOVE", "NOTHING", dx=i * 25, dy=i * 10)
+
+
+@step
+def s_cam_orbit_release():
+    ev("THREE", "RELEASE", dx=125, dy=50)
+
+
+@step
+def s_cam_orbit_check():
+    cam = bpy.context.scene.camera
+    STATE["cam_k3"] = cam.matrix_world.copy()
+    base_pos, base_rot, _ = STATE["cam_base"].decompose()
+    cur_pos, cur_rot, _ = cam.matrix_world.decompose()
+    ang = cur_rot.rotation_difference(base_rot).angle
+    check(ang > 0.05 and (cur_pos - base_pos).length > 0.05,
+          f"camera view: hold 3 + move orbits the camera ({ang:.3f} rad)")
+    # Undo restores camera pose
+    bpy.ops.ed.undo()
+    cam = bpy.context.scene.camera
+    u_pos, u_rot, _ = cam.matrix_world.decompose()
+    check((u_pos - base_pos).length < 1e-4 and u_rot.rotation_difference(base_rot).angle < 1e-4,
+          "camera view: Undo restores camera transform")
+    bpy.context.view_layer.update()
+    r3d().update()
+    ev("MOUSEMOVE", "NOTHING")
+    ev("LEFTMOUSE", "PRESS", alt=True)
+
+
+@step
+def s_cam_alt_orbit_move():
+    for i in range(1, 6):
+        ev("MOUSEMOVE", "NOTHING", dx=i * 25, dy=i * 10, alt=True)
+
+
+@step
+def s_cam_alt_orbit_release():
+    ev("LEFTMOUSE", "RELEASE", dx=125, dy=50, alt=True)
+
+
+@step
+def s_cam_alt_orbit_check():
+    cam = bpy.context.scene.camera
+    p3, r3, _ = STATE["cam_k3"].decompose()
+    pa, ra, _ = cam.matrix_world.decompose()
+    dp, dr = (pa - p3).length, ra.rotation_difference(r3).angle
+    check(dp < 1e-4 and dr < 1e-4,
+          f"camera view: 3 behaves identically to Alt+LMB (orbit, dp={dp:.5f}, dr={dr:.5f})")
+    # Pan: 1 vs Alt+MMB
+    cam.matrix_world = STATE["cam_base"].copy()
+    bpy.context.view_layer.update()
+    r3d().update()
+    ev("MOUSEMOVE", "NOTHING")
+    ev("ONE", "PRESS")
+
+
+@step
+def s_cam_pan1_move():
+    for i in range(1, 6):
+        ev("MOUSEMOVE", "NOTHING", dx=i * 20, dy=i * 10)
+
+
+@step
+def s_cam_pan1_release():
+    ev("ONE", "RELEASE", dx=100, dy=50)
+
+
+@step
+def s_cam_pan1_check():
+    cam = bpy.context.scene.camera
+    STATE["cam_k1"] = cam.matrix_world.copy()
+    d = (cam.matrix_world.translation - STATE["cam_base"].translation).length
+    check(d > 0.01, f"camera view: hold 1 + move pans the camera ({d:.3f})")
+    cam.matrix_world = STATE["cam_base"].copy()
+    bpy.context.view_layer.update()
+    r3d().update()
+    ev("MOUSEMOVE", "NOTHING")
+    ev("MIDDLEMOUSE", "PRESS", alt=True)
+
+
+@step
+def s_cam_pan_move():
+    for i in range(1, 6):
+        ev("MOUSEMOVE", "NOTHING", dx=i * 20, dy=i * 10, alt=True)
+
+
+@step
+def s_cam_pan_release():
+    ev("MIDDLEMOUSE", "RELEASE", dx=100, dy=50, alt=True)
+
+
+@step
+def s_cam_pan_check():
+    cam = bpy.context.scene.camera
+    p1, r1, _ = STATE["cam_k1"].decompose()
+    pa, ra, _ = cam.matrix_world.decompose()
+    check((pa - p1).length < 1e-4 and ra.rotation_difference(r1).angle < 1e-4,
+          "camera view: 1 behaves identically to Alt+MMB (pan)")
+    # Zoom: 2 vs Alt+RMB
+    cam.matrix_world = STATE["cam_base"].copy()
+    bpy.context.view_layer.update()
+    r3d().update()
+    ev("MOUSEMOVE", "NOTHING")
+    ev("TWO", "PRESS")
+
+
+@step
+def s_cam_zoom2_move():
+    for i in range(1, 6):
+        ev("MOUSEMOVE", "NOTHING", dx=i * 20, dy=-i * 10)
+
+
+@step
+def s_cam_zoom2_release():
+    ev("TWO", "RELEASE", dx=100, dy=-50)
+
+
+@step
+def s_cam_zoom2_check():
+    cam = bpy.context.scene.camera
+    STATE["cam_k2"] = cam.matrix_world.copy()
+    d = (cam.matrix_world.translation - STATE["cam_base"].translation).length
+    check(d > 0.01, f"camera view: hold 2 + move raycast-zooms the camera ({d:.3f})")
+    cam.matrix_world = STATE["cam_base"].copy()
+    bpy.context.view_layer.update()
+    r3d().update()
+    ev("MOUSEMOVE", "NOTHING")
+    ev("RIGHTMOUSE", "PRESS", alt=True)
+
+
+@step
+def s_cam_zoom_move():
+    for i in range(1, 6):
+        ev("MOUSEMOVE", "NOTHING", dx=i * 20, dy=-i * 10, alt=True)
+
+
+@step
+def s_cam_zoom_release():
+    ev("RIGHTMOUSE", "RELEASE", dx=100, dy=-50, alt=True)
+
+
+@step
+def s_cam_zoom_check():
+    cam = bpy.context.scene.camera
+    p2, r2, _ = STATE["cam_k2"].decompose()
+    pa, ra, _ = cam.matrix_world.decompose()
+    check((pa - p2).length < 1e-4 and ra.rotation_difference(r2).angle < 1e-4,
+          "camera view: 2 behaves identically to Alt+RMB (zoom)")
+    # ESC cancels camera move
+    cam.matrix_world = STATE["cam_base"].copy()
+    bpy.context.view_layer.update()
+    r3d().update()
+    ev("MOUSEMOVE", "NOTHING")
+    ev("THREE", "PRESS")
+
+
+@step
+def s_cam_esc_move():
+    ev("MOUSEMOVE", "NOTHING", dx=60, dy=30)
+    ev("ESC", "PRESS")
+    ev("ESC", "RELEASE")
+
+
+@step
+def s_cam_esc_check():
+    cam = bpy.context.scene.camera
+    base_pos, base_rot, _ = STATE["cam_base"].decompose()
+    cur_pos, cur_rot, _ = cam.matrix_world.decompose()
+    check((cur_pos - base_pos).length < 1e-4 and cur_rot.rotation_difference(base_rot).angle < 1e-4,
+          "camera view: ESC restores original camera transform")
+    r = r3d()
+    r.view_perspective = "PERSP"
     STATE["dist"] = r.view_distance
     ev("MOUSEMOVE", "NOTHING")
     press("F2")
