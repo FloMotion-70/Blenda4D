@@ -335,6 +335,46 @@ def test_collide(em, grp):
     particles.sync(sc)
 
 
+def test_push(em, grp):
+    """Push Objects: a stream of particles shoves a Rigid Body box along a floor; without it the box stays put."""
+    sc = bpy.context.scene
+    bpy.ops.mesh.primitive_plane_add(size=20.0, location=(0, 0, 0))
+    floor = bpy.context.object
+    bpy.ops.rigidbody.object_add(type="PASSIVE")
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0, 0, 0.5))
+    box = bpy.context.object
+    bpy.ops.rigidbody.object_add(type="ACTIVE")
+    box.rigid_body.mass = 1.0
+    sc.rigidbody_world.point_cache.frame_start = 0
+    em.location = (-2.0, 0.0, 0.5)
+    em.rotation_euler = (0.0, 0.0, -1.5708)              # fire along +X, at the box
+    em.b4d_pe_shape = "RECTANGLE"
+    em.b4d_pe_size = (30.0, 30.0, 30.0)
+    em.b4d_pe_rate = 600.0
+    em.b4d_pe_speed = 600.0
+    em.b4d_pe_life = 0.0
+    col = next(o for o in make("pt_collide") if o.get("b4d_type") == "pt_collide")
+    col.b4d_pc_mass = 50.0
+    moved = {}
+    for push in (False, True):
+        col.b4d_pc_push = push
+        particles.sync(sc)
+        play_to(60)
+        moved[push] = box.evaluated_get(bpy.context.evaluated_depsgraph_get()).matrix_world.translation.x
+    check(abs(moved[False]) < 0.01, f"without Push Objects the box stays put ({moved[False]:.3f} m)")
+    check(moved[True] > 0.2, f"with it, the particles shove the box along (+{moved[True]:.2f} m in 2 seconds)")
+    fields = [o for o in sc.objects if o.get("b4d_push_body") == box.name]
+    check(len(fields) == 1 and fields[0].get("b4d_internal") and fields[0].hide_get(), "through one hidden field of its own")
+    for o in (col, floor, box, *fields):
+        bpy.data.objects.remove(o)
+    em.location = (0.0, 0.0, 0.0)
+    em.rotation_euler = (0.0, 0.0, 0.0)
+    em.b4d_pe_speed = 100.0
+    em.b4d_pe_life = 20.0
+    em.b4d_pe_rate = 300.0
+    particles.sync(sc)
+
+
 def volume(grp):
     """Render as Volume: the group's geometry becomes a cloud with density, color and mask grids (shown in the viewport
     here, since a headless run evaluates as the viewport does)."""
@@ -363,6 +403,7 @@ def main():
     test_mappers(em, grp)
     test_mesh_emitter(grp)
     test_collide(em, grp)
+    test_push(em, grp)
     timing(em, grp, 100_000, "100k")
     timing(em, grp, 1_000_000, "1M")
     volume(grp)

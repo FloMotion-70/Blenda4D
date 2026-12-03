@@ -24,6 +24,7 @@ class B:
     def __init__(self, tree, scene):
         self.t, self.n, self.l, self.scene = tree, tree.nodes, tree.links, scene
         self.needs = set()
+        self.push = []          # [(mesh of loose vertices with b4d_push, [body names])] from Collide stages
 
     def new(self, typ, **attrs):
         node = self.n.new(typ)
@@ -463,16 +464,28 @@ def colliders(scene):
                    and o.visible_get()), key=lambda o: o.name)
 
 
+def pushable(o):
+    """A collider that particles can move: a Rigid Body (not a Collider Body, not animated)."""
+    return o.rigid_body is not None and o.rigid_body.type == "ACTIVE" and not o.rigid_body.kinematic
+
+
 def collide(b, geo, c, dt):
     """Particles that would reach a collider this step bounce off it (losing Bounce's share of their speed into it and
     Friction's share along it) or die there. A ray along each particle's path, as long as this step's travel plus its
-    radius, finds the hit."""
+    radius, finds the hit. With Push Objects, what each hit takes from a particle (its mass times the speed it loses)
+    is added up for every Rigid Body hit and handed out of the simulation, for the bodies to be pushed by it."""
     hits = colliders(b.scene)
     if not hits:
         return geo
+    push = c.b4d_pc_push and any(pushable(o) for o in hits)
     join = b.new("GeometryNodeJoinGeometry")
-    for o in hits:
-        b.l.new(b.object_info(o).outputs["Geometry"], join.inputs[0])
+    for i, o in enumerate(hits):
+        g = b.object_info(o).outputs["Geometry"]
+        if push:                                        # which collider a ray hit: its number on every face
+            st = b.new("GeometryNodeStoreNamedAttribute", data_type="FLOAT", domain="FACE")
+            b.l.new(g, st.inputs["Geometry"]); st.inputs["Name"].default_value = "_cid"; st.inputs["Value"].default_value = float(i)
+            g = st.outputs[0]
+        b.l.new(g, join.inputs[0])
     v = b.attr("velocity", "FLOAT_VECTOR")
     speed = b.vmath("LENGTH", v)
     way = b.vmath("NORMALIZE", v)
@@ -481,26 +494,62 @@ def collide(b, geo, c, dt):
     b.put(rc.inputs["Source Position"], b.new("GeometryNodeInputPosition").outputs[0])
     b.put(rc.inputs["Ray Direction"], way)
     b.put(rc.inputs["Ray Length"], b.math("MULTIPLY_ADD", speed, dt, b.attr("radius", "FLOAT")))
+    if push:
+        b.put(rc.inputs["Attribute"], b.attr("_cid", "FLOAT"))
     hit = b.math("MULTIPLY", rc.outputs["Is Hit"], b.math("GREATER_THAN", speed, 1e-6))
-    if c.b4d_pc_mode == "KILL":
-        kill = b.new("GeometryNodeDeleteGeometry", domain="POINT")
-        b.l.new(geo, kill.inputs["Geometry"]); b.put(kill.inputs["Selection"], hit)
-        return kill.outputs[0]
-    n = b.vmath("NORMALIZE", rc.outputs["Hit Normal"])
-    into = b.vmath("SCALE", n, scale=b.vmath("DOT_PRODUCT", v, n))     # the part of the velocity into the surface
-    along = b.vmath("SUBTRACT", v, into)
-    bounced = b.vmath("SUBTRACT", b.vmath("SCALE", along, scale=b.driven(c, "b4d_pc_friction", "1 - var / 100")),
-                      b.vmath("SCALE", into, scale=b.driven(c, "b4d_pc_bounce", "var / 100")))
+    kill = c.b4d_pc_mode == "KILL"
+    if kill:
+        bounced = b.xyz(0.0, 0.0, 0.0)
+    else:
+        n = b.vmath("NORMALIZE", rc.outputs["Hit Normal"])
+        into = b.vmath("SCALE", n, scale=b.vmath("DOT_PRODUCT", v, n))     # the part of the velocity into the surface
+        along = b.vmath("SUBTRACT", v, into)
+        bounced = b.vmath("SUBTRACT", b.vmath("SCALE", along, scale=b.driven(c, "b4d_pc_friction", "1 - var / 100")),
+                          b.vmath("SCALE", into, scale=b.driven(c, "b4d_pc_bounce", "var / 100")))
     rest = b.vmath("SUBTRACT", rc.outputs["Hit Position"], b.vmath("SCALE", way, scale=b.attr("radius", "FLOAT")))
-    # one evaluation of the ray for both results (a field read after a change would cast it again from the new state)
+    # one evaluation of the ray for every result (a field read after a change would cast it again from the new state)
     cap = b.new("GeometryNodeCaptureAttribute", domain="POINT")
     cap.capture_items.new("BOOLEAN", "hit"); cap.capture_items.new("VECTOR", "vel"); cap.capture_items.new("VECTOR", "pos")
     b.l.new(geo, cap.inputs["Geometry"])
     b.put(cap.inputs["hit"], hit); b.put(cap.inputs["vel"], bounced); b.put(cap.inputs["pos"], rest)
+    if push:
+        cap.capture_items.new("VECTOR", "imp"); cap.capture_items.new("FLOAT", "cid")
+        mass = b.driven(c, "b4d_pc_mass", "var * 0.001")                   # grams to kg
+        b.put(cap.inputs["imp"], b.vmath("SCALE", b.vmath("SUBTRACT", v, bounced), scale=mass))
+        b.put(cap.inputs["cid"], rc.outputs["Attribute"])
+        _hand_out(b, c, hits, cap)
+    if kill:
+        dead = b.new("GeometryNodeDeleteGeometry", domain="POINT")
+        b.l.new(cap.outputs["Geometry"], dead.inputs["Geometry"]); b.put(dead.inputs["Selection"], cap.outputs["hit"])
+        return dead.outputs[0]
     geo = b.store(cap.outputs["Geometry"], "velocity", "FLOAT_VECTOR", cap.outputs["vel"], selection=cap.outputs["hit"])
     sp = b.new("GeometryNodeSetPosition")
     b.l.new(geo, sp.inputs["Geometry"]); b.put(sp.inputs["Selection"], cap.outputs["hit"]); b.put(sp.inputs["Position"], cap.outputs["pos"])
     return sp.outputs[0]
+
+
+def _hand_out(b, c, hits, cap):
+    """The push on each Rigid Body this step (kg m/s), as one loose vertex each with a "b4d_push" attribute: the
+    smallest thing that can leave the simulation and be read after it (loose vertices are neither drawn nor rendered)."""
+    bodies = [(i, o) for i, o in enumerate(hits) if pushable(o)]
+    sw = b.new("GeometryNodeIndexSwitch", data_type="VECTOR")
+    while len(sw.inputs) - 2 < len(bodies):
+        sw.index_switch_items.new()
+    # only the few particles that hit something this step are summed: one pass over all of them, not one per body
+    hitters = b.new("GeometryNodeDeleteGeometry", domain="POINT")
+    b.l.new(cap.outputs["Geometry"], hitters.inputs["Geometry"])
+    b.put(hitters.inputs["Selection"], b.math("SUBTRACT", 1.0, cap.outputs["hit"]))
+    for k, (i, o) in enumerate(bodies):
+        st = b.new("GeometryNodeAttributeStatistic", data_type="FLOAT_VECTOR", domain="POINT")
+        b.l.new(hitters.outputs[0], st.inputs["Geometry"])
+        b.put(st.inputs["Selection"], b.math("COMPARE", cap.outputs["cid"], float(i), 0.5))
+        b.put(st.inputs["Attribute"], cap.outputs["imp"])
+        b.put(sw.inputs[str(k)], st.outputs["Sum"])
+    b.put(sw.inputs["Index"], b.new("GeometryNodeInputIndex").outputs[0])
+    pts = b.new("GeometryNodePoints"); pts.inputs["Count"].default_value = len(bodies)
+    mesh = b.new("GeometryNodePointsToVertices")
+    b.l.new(pts.outputs[0], mesh.inputs["Points"])
+    b.push.append((b.store(mesh.outputs["Mesh"], "b4d_push", "FLOAT_VECTOR", sw.outputs[0]), [o.name for _i, o in bodies]))
 
 
 # --- the step ----------------------------------------------------------------------------------------------------
@@ -674,6 +723,16 @@ def build(group_ob, stages, scene):
             geo = STAGES[kind](b, geo, ob, dt)
     geo = integrate(b, geo, dt)
     b.l.new(geo, sim_out.inputs["Geometry"])
+    bodies = []
+    if b.push:                                          # the pushes leave the zone as their own state
+        sim_out.state_items.new("GEOMETRY", "Push")
+        pj = b.new("GeometryNodeJoinGeometry")
+        for g, names in reversed(b.push):              # (a multi-input lists the last link first)
+            b.l.new(g, pj.inputs[0])
+        for _g, names in b.push:
+            bodies += names
+        b.l.new(pj.outputs[0], sim_out.inputs["Push"])
+    group_ob["b4d_push_bodies"] = bodies
     b.l.new(next_id, sim_out.inputs["Next ID"])
     out = sim_out.outputs["Geometry"]
     # the viewport: Dots draws every particle small; Draw Radius at its own size. Renders always use the radius.
@@ -688,7 +747,13 @@ def build(group_ob, stages, scene):
     sm = b.new("GeometryNodeSetMaterial")
     b.l.new(out, sm.inputs["Geometry"])
     sm.inputs["Material"].default_value = material(group_ob)
-    b.l.new(sm.outputs[0], go.inputs[0])
+    final = sm.outputs[0]
+    if b.push:
+        fj = b.new("GeometryNodeJoinGeometry")
+        b.l.new(sim_out.outputs["Push"], fj.inputs[0])
+        b.l.new(final, fj.inputs[0])
+        final = fj.outputs[0]
+    b.l.new(final, go.inputs[0])
     _arrange(tree)
     return tree
 

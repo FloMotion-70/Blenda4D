@@ -61,6 +61,17 @@ def _live(self, context):
     """A changed value reaches the particles through its driver; the simulation starts over from its first frame."""
     for g in groups(context.scene):
         g.update_tag()
+    _restart_bodies(context.scene)
+
+
+def _restart_bodies(scene):
+    """Particles that push Rigid Bodies: when the particles start over, the bodies must too (their cached motion came
+    from the old particles)."""
+    rbw = scene.rigidbody_world if scene is not None else None
+    if rbw is None or not any(g.get("b4d_push_bodies") for g in groups(scene)):
+        return
+    pc = rbw.point_cache
+    pc.frame_end = pc.frame_end                         # (any change to the cache settings marks it out of date)
 
 
 def _rebuild(self, context):
@@ -68,6 +79,7 @@ def _rebuild(self, context):
     for g in groups(bpy.context.scene):
         g["b4d_pt_sig"] = []
     sync(bpy.context.scene)
+    _restart_bodies(bpy.context.scene)
 
 
 def _material(self, context):
@@ -144,6 +156,10 @@ def _props():
                                       description="How much of its speed into the surface a particle keeps, coming back out", **live)
     O.b4d_pc_friction = P.FloatProperty(name="Friction", default=10.0, min=0.0, max=100.0, subtype="PERCENTAGE",
                                         description="How much of its speed along the surface a particle loses when it hits", **live)
+    O.b4d_pc_push = P.BoolProperty(name="Push Objects", default=False,
+                                   description="Particles push the Rigid Body objects they hit, by their mass and speed", **rb)
+    O.b4d_pc_mass = P.FloatProperty(name="Particle Mass", default=5.0, min=0.0, soft_max=1000.0,
+                                    description="Each particle's mass in grams: how hard it pushes what it hits", **live)
     O.b4d_pe_spread = P.FloatProperty(name="Spread", default=0.0, min=0.0, max=math.pi, subtype="ANGLE",
                                       description="The width of the cone particles leave in", **live)
     O.b4d_pe_pradius = P.FloatProperty(name="Radius", default=1.0, min=0.0, description="Each particle's radius in cm", **live)
@@ -224,7 +240,7 @@ PROPS = ("b4d_pe_group", "b4d_pe_mode", "b4d_pe_rate", "b4d_pe_per", "b4d_pf_fri
          "b4d_pg_density", "b4d_pg_vol_size", "b4d_pg_vol_grow", "b4d_pg_voxel", "b4d_pg_noise", "b4d_pg_noise_scale", "b4d_pg_vol_view", "b4d_pf_accel", "b4d_pf_strength",
          "b4d_pf_scale", "b4d_pf_frequency", "b4d_pm_mode", "b4d_pm_max_speed", "b4d_pm_strength",
          "b4d_pm_into_color", "b4d_pm_into_lum", "b4d_pm_lum", "b4d_pm_target", "b4d_pm_lower", "b4d_pm_upper",
-         "b4d_pe_mdir", "b4d_pe_object", "b4d_pe_source", "b4d_pc_mode", "b4d_pc_bounce", "b4d_pc_friction")
+         "b4d_pe_mdir", "b4d_pe_object", "b4d_pe_source", "b4d_pc_mode", "b4d_pc_bounce", "b4d_pc_friction", "b4d_pc_push", "b4d_pc_mass")
 
 
 # --- the stages of a group -----------------------------------------------------------------------------------------
@@ -289,7 +305,8 @@ def _signature(group, stages):
             extra = (f"{o.b4d_pe_mode}:{o.b4d_pe_per}:{o.b4d_pe_source}:{o.b4d_pe_mdir}:{o.b4d_pe_color_mode}:"
                      f"{src.name if src else ''}")
         elif k == "pt_collide":
-            extra = f"{o.b4d_pc_mode}:" + ",".join(c.name for c in pn.colliders(group.users_scene[0] if group.users_scene else bpy.context.scene))
+            extra = f"{o.b4d_pc_mode}:{o.b4d_pc_push}:" + ",".join(
+                f"{c.name}{'+' if pn.pushable(c) else ''}" for c in pn.colliders(group.users_scene[0] if group.users_scene else bpy.context.scene))
         elif k == "pt_colormapper":
             extra = f"{o.b4d_pm_mode}:{o.b4d_pm_into_color}:{o.b4d_pm_into_lum}"
         elif k == "pt_datamapper":
@@ -305,6 +322,9 @@ def rebuild(group, scene):
         mod = group.modifiers.new(MOD, "NODES")
     mod.node_group = pn.build(group, stages, scene)
     group["b4d_pt_sig"] = _signature(group, stages)
+    for name in group.get("b4d_push_bodies", []):      # the fields exist before the bodies start moving
+        if scene.objects.get(name) is not None:
+            _push_field(scene, scene.objects[name])
     group.update_tag()
 
 
@@ -329,6 +349,93 @@ def sync(scene):
 @bpy.app.handlers.persistent
 def _on_update(scene, depsgraph=None):
     sync(scene)
+
+
+# --- particles push Rigid Bodies ---------------------------------------------------------------------------------
+# Blender's rigid bodies take outside forces only from force fields, at their centre. Each pushed body gets a hidden
+# Wind field of its own, kept on its centre and reaching no further than 1 cm; before every frame it is set to the push
+# the particles gave the body in the frame before (impulse J over one frame is a force J * fps; a field's Strength
+# reaches a rigid body as Strength / fps newtons, measured in Blender 5.2).
+
+PUSH = "Blenda Push"
+
+
+def _new_field(scene):
+    """A Wind field object. (Only Blender's own operator gives an object its force field settings; it selects what it
+    makes, so the selection is put back.)"""
+    vl = bpy.context.view_layer if bpy.context.scene == scene else scene.view_layers[0]
+    active, sel = vl.objects.active, [o for o in vl.objects if o.select_get(view_layer=vl)]
+    with bpy.context.temp_override(scene=scene, view_layer=vl):
+        bpy.ops.object.effector_add(type="WIND", location=(0.0, 0.0, 0.0))
+    f = vl.objects.active
+    for c in list(f.users_collection):
+        c.objects.unlink(f)
+    scene.collection.objects.link(f)
+    f.select_set(False, view_layer=vl)
+    for o in sel:
+        o.select_set(True, view_layer=vl)
+    vl.objects.active = active
+    return f
+
+
+def _push_field(scene, body):
+    name = f"{PUSH} [{body.name}]"
+    f = bpy.data.objects.get(name)
+    if f is None:
+        f = _new_field(scene)
+        f.name = name
+        f.empty_display_size = 0.01
+        f["b4d_internal"] = True
+        f.field.type = "WIND"
+        f.field.shape = "POINT"
+        f.field.flow = 0.0
+        f.field.use_max_distance = True
+        f.field.distance_max = 0.01
+        f.hide_set(True)                               # out of sight (hide_viewport would switch the field off)
+        f.hide_render = True
+        f.hide_select = True
+    elif name not in scene.collection.objects and not f.users_collection:
+        scene.collection.objects.link(f)
+    f["b4d_push_body"] = body.name
+    return f
+
+
+@bpy.app.handlers.persistent
+def _push_bodies(scene, depsgraph=None):
+    """Before a frame is worked out: every pushed body's field gets last frame's push."""
+    if scene.rigidbody_world is None:
+        return
+    pushes = {}
+    dg = bpy.context.evaluated_depsgraph_get()
+    for g in groups(scene):
+        names = list(g.get("b4d_push_bodies", []))
+        if not names:
+            continue
+        mesh = g.evaluated_get(dg).data
+        a = mesh.attributes.get("b4d_push") if mesh is not None else None
+        if a is None or len(a.data) != len(names):
+            continue
+        for name, d in zip(names, a.data):
+            j = pushes.setdefault(name, [0.0, 0.0, 0.0])
+            for k in range(3):
+                j[k] += d.vector[k]
+    fps = scene.render.fps / scene.render.fps_base
+    from mathutils import Vector
+    for f in [o for o in scene.objects if o.get("b4d_push_body")]:
+        if f["b4d_push_body"] not in pushes:
+            f.field.strength = 0.0
+    for name, j in pushes.items():
+        body = scene.objects.get(name)
+        if body is None:
+            continue
+        f = _push_field(scene, body)
+        jv = Vector(j)
+        f.location = body.evaluated_get(dg).matrix_world.translation
+        if jv.length < 1e-12:
+            f.field.strength = 0.0
+            continue
+        f.rotation_euler = jv.normalized().to_track_quat("Z", "Y").to_euler()
+        f.field.strength = jv.length * fps * fps
 
 
 # --- creating ------------------------------------------------------------------------------------------------------
@@ -587,10 +694,17 @@ def page_collide(col, ob):
     _seg(c, ob, "b4d_pc_mode", "Mode")
     if ob.b4d_pc_mode == "BOUNCE":
         c.prop(ob, "b4d_pc_bounce"); c.prop(ob, "b4d_pc_friction")
+    c.prop(ob, "b4d_pc_push")
+    if ob.b4d_pc_push:
+        c.prop(ob, "b4d_pc_mass")
     hits = pn.colliders(bpy.context.scene)
     c.separator()
     if hits:
         _wrapped(c, "Hits: " + ", ".join(o.name for o in hits), icon="MOD_PHYSICS")
+        moved = [o.name for o in hits if pn.pushable(o)]
+        if ob.b4d_pc_push:
+            _wrapped(c, ("Pushes: " + ", ".join(moved)) if moved else
+                     "Nothing to push: only objects with a Rigid Body tag move", icon="FORCE_WIND")
     else:
         _wrapped(c, "Nothing to hit yet: give an object a Collider Body tag (Simulation tags)")
 
@@ -711,6 +825,8 @@ def register():
         kinds.create_button("particles", LABELS[k], k)
     if _on_update not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(_on_update)
+    if _push_bodies not in bpy.app.handlers.frame_change_pre:
+        bpy.app.handlers.frame_change_pre.append(_push_bodies)
     if _handle is None:
         _handle = bpy.types.SpaceView3D.draw_handler_add(_draw, (), "WINDOW", "POST_VIEW")
     from . import handles
@@ -721,6 +837,8 @@ def unregister():
     global _handle
     if _on_update in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(_on_update)
+    if _push_bodies in bpy.app.handlers.frame_change_pre:
+        bpy.app.handlers.frame_change_pre.remove(_push_bodies)
     if _handle is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_handle, "WINDOW")
         _handle = None
