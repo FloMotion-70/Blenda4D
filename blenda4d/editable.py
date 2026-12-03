@@ -16,6 +16,24 @@ def _apply(context, ob, mod):
         bpy.ops.object.modifier_apply(modifier=mod.name)
 
 
+def _phong_angle(ob):
+    """A primitive's own Phong as an angle in radians (pi when Angle Limit is off), or None if it has none."""
+    import math
+    slots = primitives.phong_slots(ob)
+    if primitives.PHONG_ANGLE not in slots:
+        return None
+    limit = slots.get(primitives.PHONG_LIMIT)
+    if limit is not None and not getattr(*limit):
+        return math.pi
+    return float(getattr(*slots[primitives.PHONG_ANGLE]))
+
+
+def _add_phong(context, ob, angle):
+    """A Phong tag (Blender's Smooth by Angle modifier) with the primitive's angle."""
+    with context.temp_override(object=ob, active_object=ob, selected_objects=[ob], selected_editable_objects=[ob]):
+        bpy.ops.object.shade_auto_smooth(use_auto_smooth=True, angle=angle)
+
+
 def make_editable(context, ob):
     """True when the object changed."""
     from . import collapse
@@ -23,11 +41,14 @@ def make_editable(context, ob):
         return collapse.make_editable(context, ob)
     kind = ob.get("b4d_type")
     if ob.type == "MESH" and kind in primitives.TYPE_TO_KIND:
+        phong = _phong_angle(ob)                         # read before the generator (which carries it) is applied
         if ob.data.users > 1:
             ob.data = ob.data.copy()
         for mod in list(primitives._own_mods(ob)):
             _apply(context, ob, mod)
         del ob["b4d_type"]
+        if phong is not None:                            # C4D: the editable object keeps its Phong tag
+            _add_phong(context, ob, phong)
         return True
     from . import splines
     if splines.shape_kind(ob) is not None:
