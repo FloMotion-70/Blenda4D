@@ -25,15 +25,17 @@ from . import particles_nodes as pn
 GROUP = "pt_group"
 EMITTER = "pt_emitter"
 MESH_EMITTER = "pt_meshemitter"
-EMITTERS = (EMITTER, MESH_EMITTER)
+SPLINE_EMITTER = "pt_splineemitter"
+EMITTERS = (EMITTER, MESH_EMITTER, SPLINE_EMITTER)
 FORCES = ("pt_gravity", "pt_turbulence", "pt_friction")
 MAPPERS = ("pt_colormapper", "pt_datamapper")
 MOD = "Blenda Particles"
-LABELS = {"pt_emitter": "Basic Emitter", "pt_meshemitter": "Mesh Emitter", "pt_collide": "Collide", "pt_group": "Particle Group", "pt_gravity": "Gravity",
+LABELS = {"pt_emitter": "Basic Emitter", "pt_meshemitter": "Mesh Emitter", "pt_splineemitter": "Spline Emitter", "pt_collide": "Collide", "pt_group": "Particle Group", "pt_gravity": "Gravity",
           "pt_turbulence": "Turbulence", "pt_friction": "Friction", "pt_colormapper": "Color Mapper",
           "pt_datamapper": "Data Mapper"}
 TIPS = {"pt_emitter": "Makes particles: where they are born, how fast and which way they go, how long they live",
         "pt_meshemitter": "Makes particles from an object: on its surface, at its points or inside it",
+        "pt_splineemitter": "Makes particles from a spline: at its points or anywhere along it",
         "pt_collide": "Particles hit objects that have a Collider Body tag: they bounce off them or die there",
         "pt_group": "Holds particles: emitters linked to it fill it, forces and mappers under it act only on it",
         "pt_gravity": "Pulls particles down (along the Gravity object's -Y), faster and faster",
@@ -41,9 +43,9 @@ TIPS = {"pt_emitter": "Makes particles: where they are born, how fast and which 
         "pt_friction": "Slows particles down, as air does: it tames turbulence",
         "pt_colormapper": "Colours particles from a gradient, by their age or their speed; it can set their light too",
         "pt_datamapper": "Changes the particles' size, light, opacity or speed through a curve, by their age or their speed"}
-ICONS = {"pt_emitter": "PARTICLES", "pt_meshemitter": "MOD_PARTICLES", "pt_collide": "MOD_PHYSICS", "pt_group": "PARTICLE_POINT", "pt_gravity": "FORCE_FORCE",
+ICONS = {"pt_emitter": "PARTICLES", "pt_meshemitter": "MOD_PARTICLES", "pt_splineemitter": "PARTICLE_PATH", "pt_collide": "MOD_PHYSICS", "pt_group": "PARTICLE_POINT", "pt_gravity": "FORCE_FORCE",
          "pt_turbulence": "FORCE_TURBULENCE", "pt_friction": "FORCE_DRAG", "pt_colormapper": "COLOR", "pt_datamapper": "FCURVE"}
-ORDER = ("pt_emitter", "pt_meshemitter", "pt_group", "pt_gravity", "pt_turbulence", "pt_friction", "pt_colormapper", "pt_datamapper", "pt_collide")
+ORDER = ("pt_emitter", "pt_meshemitter", "pt_splineemitter", "pt_group", "pt_gravity", "pt_turbulence", "pt_friction", "pt_colormapper", "pt_datamapper", "pt_collide")
 
 
 def kind(ob):
@@ -97,6 +99,29 @@ def _target(self, context):
     _rebuild(self, context)
 
 
+def _tag_names(src, keys):
+    return [t.name for t in getattr(src, "b4d_ftags", ()) if getattr(t, "kind", "") in keys]
+
+
+def _selections(self, context, edit_text):
+    """Point and Polygon Selections of the emitter's object: its true/false point and face attributes."""
+    src = self.b4d_pe_object
+    if src is None or src.type != "MESH":
+        return []
+    names = [a.name for a in src.data.attributes if a.data_type == "BOOLEAN" and a.domain in ("POINT", "FACE")
+             and not a.name.startswith((".", "sharp_"))] + _tag_names(src, ("POINT_SEL", "POLY_SEL"))
+    return sorted(n for n in set(names) if edit_text.lower() in n.lower())
+
+
+def _maps(self, context, edit_text):
+    """Vertex Maps of the emitter's object: its vertex groups."""
+    src = self.b4d_pe_object
+    if src is None or src.type != "MESH":
+        return []
+    names = [g.name for g in src.vertex_groups] + _tag_names(src, ("VERTEX_MAP",))
+    return sorted(n for n in set(names) if edit_text.lower() in n.lower())
+
+
 def _props():
     O, P = bpy.types.Object, bpy.props
     live, rb = dict(update=_live), dict(update=_rebuild)
@@ -148,6 +173,28 @@ def _props():
         ("SURFACE", "Surface", "Anywhere on its faces, evenly by area"),
         ("POINTS", "Points", "At its points"),
         ("VOLUME", "Volume", "Anywhere inside it (it must be closed)")], default="SURFACE", **rb)
+    O.b4d_pe_restrict = P.StringProperty(name="Restriction", default="", search=_selections, **rb,
+                                         description="Only from this Point or Polygon Selection (empty: the whole object)")
+    O.b4d_pe_map = P.StringProperty(name="Vertex Map", default="", search=_maps, **rb,
+                                    description="Fewer particles where the map is weaker, none where it is 0 (empty: even everywhere)")
+    # Spline Emitter
+    O.b4d_pe_spline = P.PointerProperty(name="Spline", type=bpy.types.Object, poll=lambda s, o: o.type == "CURVE" and kind(o) is None,
+                                        description="The spline particles are made from", **rb)
+    O.b4d_pe_ssource = P.EnumProperty(name="Emit From", items=[
+        ("ALONG", "Along", "Anywhere along the spline"),
+        ("POINTS", "Points", "At its points, the intermediate points too")], default="ALONG", **rb)
+    O.b4d_pe_sdist = P.EnumProperty(name="Distribution", items=[
+        ("RANDOM", "Random", "Anywhere along it, evenly by length"),
+        ("INTERVAL", "Interval", "At spots every Interval along it, taking turns")], default="RANDOM", **rb)
+    O.b4d_pe_sinterval = P.FloatProperty(name="Interval", default=10.0, min=0.01, description="The distance between spots, in cm", **live)
+    O.b4d_pe_thick = P.FloatProperty(name="Thickness", default=0.0, min=0.0,
+                                     description="How far from the spline particles are born, in cm (0: on it)", **live)
+    O.b4d_pe_thick_var = P.FloatProperty(name="Thickness Variance", default=0.0, min=0.0,
+                                         description="Spread of that distance in cm, half each way", **live)
+    O.b4d_pe_sdir = P.EnumProperty(name="Direction", items=[
+        ("TANGENT", "Along", "Along the spline, spread inside a cone"),
+        ("OUTWARD", "Outward", "Straight away from the spline, spread inside a cone"),
+        ("RANDOM", "Random", "Every way at random")], default="OUTWARD", **rb)
     # Collide
     O.b4d_pc_mode = P.EnumProperty(name="Mode", items=[
         ("BOUNCE", "Bounce", "Particles bounce off what they hit"),
@@ -240,7 +287,8 @@ PROPS = ("b4d_pe_group", "b4d_pe_mode", "b4d_pe_rate", "b4d_pe_per", "b4d_pf_fri
          "b4d_pg_density", "b4d_pg_vol_size", "b4d_pg_vol_grow", "b4d_pg_voxel", "b4d_pg_noise", "b4d_pg_noise_scale", "b4d_pg_vol_view", "b4d_pf_accel", "b4d_pf_strength",
          "b4d_pf_scale", "b4d_pf_frequency", "b4d_pm_mode", "b4d_pm_max_speed", "b4d_pm_strength",
          "b4d_pm_into_color", "b4d_pm_into_lum", "b4d_pm_lum", "b4d_pm_target", "b4d_pm_lower", "b4d_pm_upper",
-         "b4d_pe_mdir", "b4d_pe_object", "b4d_pe_source", "b4d_pc_mode", "b4d_pc_bounce", "b4d_pc_friction", "b4d_pc_push", "b4d_pc_mass")
+         "b4d_pe_mdir", "b4d_pe_object", "b4d_pe_source", "b4d_pe_restrict", "b4d_pe_map", "b4d_pe_spline", "b4d_pe_ssource",
+         "b4d_pe_sdist", "b4d_pe_sinterval", "b4d_pe_thick", "b4d_pe_thick_var", "b4d_pe_sdir", "b4d_pc_mode", "b4d_pc_bounce", "b4d_pc_friction", "b4d_pc_push", "b4d_pc_mass")
 
 
 # --- the stages of a group -----------------------------------------------------------------------------------------
@@ -303,6 +351,10 @@ def _signature(group, stages):
         elif k == MESH_EMITTER:
             src = o.b4d_pe_object
             extra = (f"{o.b4d_pe_mode}:{o.b4d_pe_per}:{o.b4d_pe_source}:{o.b4d_pe_mdir}:{o.b4d_pe_color_mode}:"
+                     f"{src.name if src else ''}:{o.b4d_pe_restrict}:{o.b4d_pe_map}")
+        elif k == SPLINE_EMITTER:
+            src = o.b4d_pe_spline
+            extra = (f"{o.b4d_pe_mode}:{o.b4d_pe_per}:{o.b4d_pe_ssource}:{o.b4d_pe_sdist}:{o.b4d_pe_sdir}:{o.b4d_pe_color_mode}:"
                      f"{src.name if src else ''}")
         elif k == "pt_collide":
             extra = f"{o.b4d_pc_mode}:{o.b4d_pc_push}:" + ",".join(
@@ -474,6 +526,9 @@ def create(context, k):
         if k == MESH_EMITTER and picked is not None and picked.type == "MESH" and kind(picked) is None and picked.select_get():
             ob.b4d_pe_object = picked                  # made with an object selected: emit from it
             ob.location = picked.matrix_world.translation
+        if k == SPLINE_EMITTER and picked is not None and picked.type == "CURVE" and kind(picked) is None and picked.select_get():
+            ob.b4d_pe_spline = picked
+            ob.location = picked.matrix_world.translation
     elif k != GROUP:
         sel = context.view_layer.objects.active
         if sel is not None and kind(sel) == GROUP and sel.select_get():        # made with a group selected: only that group
@@ -540,9 +595,22 @@ def page_emission(col, ob):
         _seg(c, ob, "b4d_pe_source", "Emit From")
         if ob.b4d_pe_object is None:
             _wrapped(c, "Pick the object to emit from (or select it before making the Mesh Emitter)")
+        elif ob.b4d_pe_source != "VOLUME":
+            c.prop(ob, "b4d_pe_restrict", icon="FACESEL")
+            c.prop(ob, "b4d_pe_map", icon="GROUP_VERTEX")
+    elif kind(ob) == SPLINE_EMITTER:
+        c.prop(ob, "b4d_pe_spline")
+        _seg(c, ob, "b4d_pe_ssource", "Emit From")
+        if ob.b4d_pe_ssource == "ALONG":
+            _seg(c, ob, "b4d_pe_sdist", "Distribution")
+            if ob.b4d_pe_sdist == "INTERVAL":
+                c.prop(ob, "b4d_pe_sinterval")
+        r = c.column(align=True); r.prop(ob, "b4d_pe_thick"); r.prop(ob, "b4d_pe_thick_var")
+        if ob.b4d_pe_spline is None:
+            _wrapped(c, "Pick the spline to emit from (or select it before making the Spline Emitter)")
     else:
         c.prop(ob, "b4d_pe_shape")
-    if kind(ob) == MESH_EMITTER:
+    if kind(ob) in (MESH_EMITTER, SPLINE_EMITTER):
         pass
     elif ob.b4d_pe_shape in ("RECTANGLE", "CUBE"):
         s = c.column(align=True)
@@ -581,6 +649,10 @@ def page_properties(col, ob):
         if kind(ob) == MESH_EMITTER:
             c.prop(ob, "b4d_pe_mdir")
             if ob.b4d_pe_mdir == "NORMAL":
+                c.prop(ob, "b4d_pe_spread")
+        elif kind(ob) == SPLINE_EMITTER:
+            c.prop(ob, "b4d_pe_sdir")
+            if ob.b4d_pe_sdir != "RANDOM":
                 c.prop(ob, "b4d_pe_spread")
         else:
             c.prop(ob, "b4d_pe_direction")
@@ -807,6 +879,8 @@ def register():
                             {"EMISSION": page_emission, "PROPERTIES": page_properties}),
              "pt_meshemitter": ([("EMISSION", "Emission"), ("PROPERTIES", "Properties")],
                                 {"EMISSION": page_emission, "PROPERTIES": page_properties}),
+             "pt_splineemitter": ([("EMISSION", "Emission"), ("PROPERTIES", "Properties")],
+                                  {"EMISSION": page_emission, "PROPERTIES": page_properties}),
              "pt_collide": ([("COLLIDE", "Collide")], {"COLLIDE": _with_scope(page_collide)}),
              "pt_group": ([("GROUP", "Group"), ("RENDER", "Render")], {"GROUP": page_group, "RENDER": page_render}),
              "pt_gravity": ([("FORCE", "Force")], {"FORCE": _with_scope(page_gravity)}),

@@ -206,7 +206,15 @@ def _mesh_points(b, e, count, seed):
     step_seed = b.math("ADD", b.math("MULTIPLY", frame, 7919.0), b.math("MULTIPLY", seed, 104729.0))   # new spots each frame
     idx = b.new("GeometryNodeInputIndex").outputs[0]
     how = e.b4d_pe_source
+    sel, wmap = _restriction(b, e), _weight(b, e)
     if how == "POINTS":
+        if sel is not None or wmap is not None:                         # only the chosen points (and none weighing 0)
+            keep = sel if sel is not None else True
+            if wmap is not None:
+                keep = b.math("MULTIPLY", keep if sel is not None else 1.0, b.math("GREATER_THAN", wmap, 0.0))
+            dg = b.new("GeometryNodeDeleteGeometry", domain="POINT")
+            b.l.new(src, dg.inputs["Geometry"]); b.put(dg.inputs["Selection"], b.math("LESS_THAN", keep, 0.5))
+            src = dg.outputs[0]
         pts = b.new("GeometryNodePoints")
         b.put(pts.inputs["Count"], count)
         ds = b.new("GeometryNodeAttributeDomainSize", component="MESH")
@@ -219,7 +227,15 @@ def _mesh_points(b, e, count, seed):
             b.l.new(src, si.inputs["Geometry"]); b.put(si.inputs["Value"], field); b.put(si.inputs["Index"], vi)
             return si.outputs[0]
         b.put(pts.inputs["Position"], on_vertex(b.new("GeometryNodeInputPosition").outputs[0]))
-        return b.store(pts.outputs[0], "_n", "FLOAT_VECTOR", on_vertex(b.new("GeometryNodeInputNormal").outputs["Normal"]))
+        out = b.store(pts.outputs[0], "_n", "FLOAT_VECTOR", on_vertex(b.new("GeometryNodeInputNormal").outputs["Normal"]))
+        if wmap is not None:                                            # a point weighing 0.3 keeps 3 in 10 of its particles
+            si = b.new("GeometryNodeSampleIndex", data_type="FLOAT", domain="POINT")
+            b.l.new(src, si.inputs["Geometry"]); b.put(si.inputs["Value"], wmap); b.put(si.inputs["Index"], vi)
+            thin = b.new("GeometryNodeDeleteGeometry", domain="POINT")
+            b.l.new(out, thin.inputs["Geometry"])
+            b.put(thin.inputs["Selection"], b.math("GREATER_THAN", b.rand(idx, step_seed, 72), si.outputs[0]))
+            out = thin.outputs[0]
+        return out
     if how == "VOLUME":
         m2v = b.new("GeometryNodeMeshToVolume")
         b.l.new(src, m2v.inputs["Mesh"])
@@ -234,11 +250,17 @@ def _mesh_points(b, e, count, seed):
         b.put(dv.inputs["Seed"], step_seed)
         pts = b.store(dv.outputs[0], "_n", "FLOAT_VECTOR", _unit(b, b.rand(idx, step_seed, 74), b.rand(idx, step_seed, 75)))
     else:                                                                   # Surface: evenly by area
+        area = b.new("GeometryNodeInputMeshFaceArea").outputs[0]
         st = b.new("GeometryNodeAttributeStatistic", data_type="FLOAT", domain="FACE")
-        b.l.new(src, st.inputs["Geometry"]); b.put(st.inputs["Attribute"], b.new("GeometryNodeInputMeshFaceArea").outputs[0])
+        b.l.new(src, st.inputs["Geometry"])
+        b.put(st.inputs["Attribute"], area if wmap is None else b.math("MULTIPLY", area, wmap))    # the area that emits
         dp = b.new("GeometryNodeDistributePointsOnFaces", distribute_method="RANDOM")
         b.l.new(src, dp.inputs["Mesh"])
-        b.put(dp.inputs["Density"], b.math("DIVIDE", b.math("MULTIPLY_ADD", count, 1.3, 8.0), b.math("MAXIMUM", st.outputs["Sum"], 1e-9)))
+        if sel is not None:
+            b.put(st.inputs["Selection"], sel)
+            b.put(dp.inputs["Selection"], sel)
+        dens = b.math("DIVIDE", b.math("MULTIPLY_ADD", count, 1.3, 8.0), b.math("MAXIMUM", st.outputs["Sum"], 1e-9))
+        b.put(dp.inputs["Density"], dens if wmap is None else b.math("MULTIPLY", dens, wmap))
         b.put(dp.inputs["Seed"], step_seed)
         pts = b.store(dp.outputs["Points"], "_n", "FLOAT_VECTOR", dp.outputs["Normal"])
     # a few more were made than asked for: shuffle them and keep count (spots in face order would favour the first faces)
@@ -249,10 +271,74 @@ def _mesh_points(b, e, count, seed):
     return trim.outputs[0]
 
 
+def _restriction(b, e):
+    """The Mesh Emitter's Restriction (a Point or Polygon Selection: a true/false attribute) as a field, or None."""
+    name = getattr(e, "b4d_pe_restrict", "")
+    if not name or e.b4d_pe_source == "VOLUME":
+        return None
+    return b.attr(name, "BOOLEAN")
+
+
+def _weight(b, e):
+    """The Mesh Emitter's Vertex Map (a vertex group: 0 emits nothing, 1 emits fully) as a field, or None."""
+    name = getattr(e, "b4d_pe_map", "")
+    if not name or e.b4d_pe_source == "VOLUME":
+        return None
+    return b.attr(name, "FLOAT")
+
+
+def _spline_points(b, e, count, seed, ident):
+    """count points on the Spline Emitter's spline (at its points, or along it at random or every Interval), each
+    with the way it leaves stored as "_n": along the spline, outward from it, or any way."""
+    src = b.object_info(e.b4d_pe_spline).outputs["Geometry"]
+    frame = b.new("GeometryNodeInputSceneTime").outputs["Frame"]
+    step_seed = b.math("ADD", b.math("MULTIPLY", frame, 7919.0), b.math("MULTIPLY", seed, 104729.0))
+    idx = b.new("GeometryNodeInputIndex").outputs[0]
+    pts = b.new("GeometryNodePoints")
+    b.put(pts.inputs["Count"], count)
+    if e.b4d_pe_ssource == "POINTS":                                    # its points, the intermediate ones too
+        c2p = b.new("GeometryNodeCurveToPoints", mode="EVALUATED")
+        b.l.new(src, c2p.inputs["Curve"])
+        on = b.store(c2p.outputs["Points"], "_t", "FLOAT_VECTOR", c2p.outputs["Tangent"])
+        on = b.store(on, "_nm", "FLOAT_VECTOR", c2p.outputs["Normal"])
+        ds = b.new("GeometryNodeAttributeDomainSize", component="POINTCLOUD")
+        b.l.new(on, ds.inputs["Geometry"])
+        n = ds.outputs["Point Count"]
+        vi = b.math("MINIMUM", b.math("FLOOR", b.math("MULTIPLY", b.rand(idx, step_seed, 81), n)), b.math("SUBTRACT", n, 1.0))
+
+        def at(field):
+            si = b.new("GeometryNodeSampleIndex", data_type="FLOAT_VECTOR", domain="POINT")
+            b.l.new(on, si.inputs["Geometry"]); b.put(si.inputs["Value"], field); b.put(si.inputs["Index"], vi)
+            return si.outputs[0]
+        pos = at(b.new("GeometryNodeInputPosition").outputs[0])
+        tan, nrm = at(b.attr("_t", "FLOAT_VECTOR")), at(b.attr("_nm", "FLOAT_VECTOR"))
+    else:                                                               # Along: by length over all its segments
+        cl = b.new("GeometryNodeCurveLength")
+        b.l.new(src, cl.inputs["Curve"])
+        total = cl.outputs["Length"]
+        if e.b4d_pe_sdist == "INTERVAL":                                # every Interval, taking turns along the spline
+            iv = b.math("MAXIMUM", b.driven(e, "b4d_pe_sinterval", "var * 0.01"), 1e-4)
+            spots = b.math("ADD", b.math("FLOOR", b.math("DIVIDE", total, iv)), 1.0)
+            length = b.math("MULTIPLY", b.math("FLOORED_MODULO", ident, spots), iv)
+        else:
+            length = b.math("MULTIPLY", b.rand(idx, step_seed, 81), total)
+        sc = b.new("GeometryNodeSampleCurve", mode="LENGTH", use_all_curves=True)
+        b.l.new(src, sc.inputs["Curves"])
+        b.put(sc.inputs["Length"], b.math("MINIMUM", length, total))
+        pos, tan, nrm = sc.outputs["Position"], sc.outputs["Tangent"], sc.outputs["Normal"]
+    # Thickness: off the spline, any way round it
+    a = b.math("MULTIPLY", b.rand(idx, step_seed, 82), 2 * math.pi)
+    side = b.vmath("NORMALIZE", b.vmath("ADD", b.vmath("SCALE", nrm, scale=b.math("COSINE", a)),
+                                        b.vmath("SCALE", b.vmath("CROSS_PRODUCT", tan, nrm), scale=b.math("SINE", a))))
+    thick = b.spread(b.driven(e, "b4d_pe_thick", "var * 0.01"), b.rand(idx, step_seed, 83), b.driven(e, "b4d_pe_thick_var", "var * 0.01"))
+    b.put(pts.inputs["Position"], b.vmath("ADD", pos, b.vmath("SCALE", side, scale=thick)))
+    return b.store(pts.outputs["Points"], "_n", "FLOAT_VECTOR", tan if e.b4d_pe_sdir == "TANGENT" else side)
+
+
 def _normal_cone(b, e, ident, seed, normal):
-    """Mesh Emitter: along each spot's normal, spread inside a cone of the Spread angle (or any way, Random)."""
+    """Mesh and Spline Emitter: along each spot's direction, spread inside a cone of the Spread angle (or any way)."""
     u, v = b.rand(ident, seed, 21), b.rand(ident, seed, 22)
-    if e.b4d_pe_mdir == "RANDOM":
+    if (e.b4d_pe_sdir if e.get("b4d_type") == "pt_splineemitter" else e.b4d_pe_mdir) == "RANDOM":
         return _unit(b, u, v)
     cos_max = b.driven(e, "b4d_pe_spread", "cos(var / 2)")
     c = b.math("SUBTRACT", 1.0, b.math("MULTIPLY", u, b.math("SUBTRACT", 1.0, cos_max)))
@@ -272,11 +358,12 @@ def emit(b, geo, next_id, e, dt):
     idx = b.new("GeometryNodeInputIndex").outputs[0]
     ident = b.imath("ADD", next_id, idx)
     seed = b.driven(e, "b4d_pe_seed")
-    if e.get("b4d_type") == "pt_meshemitter":
-        src = e.b4d_pe_object
-        if src is None or src.type != "MESH":
+    k = e.get("b4d_type")
+    if k in ("pt_meshemitter", "pt_splineemitter"):
+        src = e.b4d_pe_object if k == "pt_meshemitter" else e.b4d_pe_spline
+        if src is None or src.type != ("MESH" if k == "pt_meshemitter" else "CURVE"):
             return geo, next_id                                       # nothing to emit from yet
-        new = _mesh_points(b, e, count, seed)
+        new = _mesh_points(b, e, count, seed) if k == "pt_meshemitter" else _spline_points(b, e, count, seed, ident)
         made = b.new("GeometryNodeAttributeDomainSize", component="POINTCLOUD")
         b.l.new(new, made.inputs["Geometry"])
         made = made.outputs["Point Count"]
@@ -317,7 +404,7 @@ def emit(b, geo, next_id, e, dt):
     new = b.store(new, "lifetime", "FLOAT", life)
     new = b.store(new, "age", "FLOAT", 0.0)
     new = b.store(new, "id", "INT", ident)
-    if e.get("b4d_type") == "pt_meshemitter":
+    if k in ("pt_meshemitter", "pt_splineemitter"):
         rm = b.new("GeometryNodeRemoveAttribute")                # its leaving direction is used up
         b.l.new(new, rm.inputs["Geometry"]); rm.inputs["Name"].default_value = "_n"
         new = rm.outputs[0]
@@ -717,7 +804,7 @@ def build(group_ob, stages, scene):
     dt = sim_in.outputs["Delta Time"]
     geo, next_id = sim_in.outputs["Geometry"], sim_in.outputs["Next ID"]
     for kind, ob in stages:
-        if kind in ("pt_emitter", "pt_meshemitter"):
+        if kind in ("pt_emitter", "pt_meshemitter", "pt_splineemitter"):
             geo, next_id = emit(b, geo, next_id, ob, dt)
         elif STAGES.get(kind):
             geo = STAGES[kind](b, geo, ob, dt)

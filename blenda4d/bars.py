@@ -650,7 +650,7 @@ CREATE_GROUPS = (
     ("fields", [(n, i, None, {}) for n, i in (("Linear Field", "FORCE_FORCE"), ("Spherical Field", "FORCE_FORCE"),
                 ("Box Field", "FORCE_FORCE"), ("Random Field", "FORCE_TURBULENCE"))]),
     None,
-    ("particles", [(n, i, None, {}) for n, i in (("Basic Emitter", "PARTICLES"), ("Mesh Emitter", "MOD_PARTICLES"),
+    ("particles", [(n, i, None, {}) for n, i in (("Basic Emitter", "PARTICLES"), ("Mesh Emitter", "MOD_PARTICLES"), ("Spline Emitter", "PARTICLE_PATH"),
                    ("Particle Group", "PARTICLE_POINT"),
                    ("Gravity", "FORCE_FORCE"), ("Turbulence", "FORCE_TURBULENCE"), ("Friction", "FORCE_DRAG"),
                    ("Color Mapper", "COLOR"), ("Data Mapper", "FCURVE"), ("Collide", "MOD_PHYSICS"))]),

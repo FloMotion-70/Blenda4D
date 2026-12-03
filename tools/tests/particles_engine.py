@@ -301,6 +301,123 @@ def test_mesh_emitter(grp):
     particles.sync(sc)
 
 
+def _only(grp, keep):
+    sc = bpy.context.scene
+    hidden = [o for k, o in particles.stages_of(grp, sc) if k in particles.EMITTERS and o != keep]
+    for o in hidden:
+        o.hide_viewport = True
+    return hidden
+
+
+def test_mesh_restriction(grp):
+    """Mesh Emitter Restriction (a Polygon Selection) and Vertex Map limit where particles are born."""
+    import bmesh  # noqa: F401
+    sc = bpy.context.scene
+    me_data = bpy.data.meshes.new("two quads")
+    v = [(-2, -0.5, 3), (-1, -0.5, 3), (-1, 0.5, 3), (-2, 0.5, 3), (1, -0.5, 3), (2, -0.5, 3), (2, 0.5, 3), (1, 0.5, 3)]
+    me_data.from_pydata(v, [], [(0, 1, 2, 3), (4, 5, 6, 7)])
+    a = me_data.attributes.new("left", "BOOLEAN", "FACE")
+    a.data[0].value, a.data[1].value = True, False
+    quads = bpy.data.objects.new("Quads", me_data)
+    sc.collection.objects.link(quads)
+    vg = quads.vertex_groups.new(name="rightmap")
+    vg.add([4, 5, 6, 7], 1.0, "REPLACE")
+    vg.add([0, 1, 2, 3], 0.0, "REPLACE")
+    for o in bpy.context.view_layer.objects:
+        o.select_set(False)
+    quads.select_set(True)
+    bpy.context.view_layer.objects.active = quads
+    me = next(o for o in make("pt_meshemitter") if o.get("b4d_type") == "pt_meshemitter")
+    hidden = _only(grp, me)
+    me.b4d_pe_rate, me.b4d_pe_life = 300.0, 0.0
+    check(particles._selections(me, bpy.context, "") == ["left"] and particles._maps(me, bpy.context, "") == ["rightmap"],
+          "Restriction and Vertex Map offer the object's selections and vertex groups")
+    me.b4d_pe_restrict = "left"
+    particles.sync(sc)
+    play_to(30)
+    pc = cloud(grp)
+    pos = attr(pc, "position")
+    check(280 <= pc.n <= 320 and all(p[0] < -0.99 for p in pos), f"Restriction: all {pc.n} born on the selected face only")
+    me.b4d_pe_restrict, me.b4d_pe_map = "", "rightmap"
+    particles.sync(sc)
+    play_to(30)
+    pc = cloud(grp)
+    pos = attr(pc, "position")
+    check(280 <= pc.n <= 320 and all(p[0] > 0.99 for p in pos), f"Vertex Map: all {pc.n} born where the map is 1, the count kept")
+    me.b4d_pe_source, me.b4d_pe_map, me.b4d_pe_restrict = "POINTS", "", "left"
+    particles.sync(sc)
+    play_to(5)
+    pos = attr(cloud(grp), "position")
+    check(pos and all(p[0] < -0.99 for p in pos), "Points with a Restriction: only the selected face's points")
+    for o in (me, quads):
+        bpy.data.objects.remove(o)
+    for o in hidden:
+        o.hide_viewport = False
+    particles.sync(sc)
+
+
+def test_spline_emitter(grp):
+    """Spline Emitter: made with a spline selected it emits from it; Along spots lie on the spline, Outward leaves
+    square to it, Along (direction) leaves along it, Thickness keeps them that far off, Interval gives fixed spots,
+    Points sits on the spline's points."""
+    import math
+    sc = bpy.context.scene
+    bpy.ops.curve.primitive_bezier_circle_add(radius=1.0, location=(0, 0, 3.0))
+    circ = bpy.context.object
+    se = next(o for o in make("pt_splineemitter") if o.get("b4d_type") == "pt_splineemitter")
+    check(se.b4d_pe_spline == circ and se.b4d_pe_group == grp, "Spline Emitter made with a spline selected emits from it")
+    hidden = _only(grp, se)
+    se.b4d_pe_rate, se.b4d_pe_life, se.b4d_pe_spread = 300.0, 0.0, 0.0
+    particles.sync(sc)
+
+    def ring(p):
+        return math.hypot(math.hypot(p[0], p[1]) - 1.0, p[2] - 3.0)
+
+    def born():                 # where each particle was born: back along its velocity by its age
+        pc = cloud(grp)
+        pos, vel, age = attr(pc, "position"), attr(pc, "velocity"), attr(pc, "age")
+        return [tuple(p[i] - v[i] * a for i in range(3)) for p, v, a in zip(pos, vel, age)], vel
+
+    def along(p, v):            # the share of the velocity along the circle
+        t = (-p[1], p[0], 0.0)
+        n = math.hypot(t[0], t[1]) or 1.0
+        return abs((v[0] * t[0] + v[1] * t[1]) / n) / (math.sqrt(sum(c * c for c in v)) or 1.0)
+    play_to(30)
+    pc = cloud(grp)
+    pos, vel = attr(pc, "position"), attr(pc, "velocity")
+    check(280 <= pc.n <= 320, f"Rate 300 per second: about 300 after a second ({pc.n})")
+    pos, vel = born()
+    check(all(ring(p) < 0.02 for p in pos), "Along: born on the spline")
+    check(all(along(p, w) < 0.05 for p, w in zip(pos, vel)), "Outward: they leave square to the spline")
+    angs = [math.atan2(p[1], p[0]) for p in pos]
+    check(max(angs) - min(angs) > 5.5, "and all round it")
+    se.b4d_pe_sdir = "TANGENT"
+    se.b4d_pe_thick = 20.0
+    particles.sync(sc)
+    play_to(5)
+    pos, vel = born()
+    check(pos and all(along(p, w) > 0.95 for p, w in zip(pos, vel)), "Direction Along: they leave along the spline")
+    check(all(abs(ring(p) - 0.2) < 0.02 for p in pos), "Thickness 20 cm: born 20 cm off the spline")
+    se.b4d_pe_thick, se.b4d_pe_sdist, se.b4d_pe_sinterval = 0.0, "INTERVAL", 50.0
+    particles.sync(sc)
+    play_to(10)
+    pos = born()[0]
+    spots = {(round(p[0], 2), round(p[1], 2)) for p in pos}
+    check(len(spots) <= 13 and all(ring(p) < 0.02 for p in pos), f"Interval 50 cm: {len(spots)} fixed spots on a 6.3 m circle")
+    se.b4d_pe_ssource = "POINTS"
+    particles.sync(sc)
+    play_to(10)
+    pos = born()[0]
+    spots = {(round(p[0], 2), round(p[1], 2)) for p in pos}
+    check(pos and len(spots) <= circ.data.resolution_u * 4 and all(ring(p) < 0.02 for p in pos),
+          f"Points: born at its {len(spots)} points")
+    for o in (se, circ):
+        bpy.data.objects.remove(o)
+    for o in hidden:
+        o.hide_viewport = False
+    particles.sync(sc)
+
+
 def test_collide(em, grp):
     """Collide: particles fired at a floor with a Collider Body tag stop at it and bounce; Kill removes them."""
     sc = bpy.context.scene
@@ -402,6 +519,8 @@ def main():
     test_stages(em, grp)
     test_mappers(em, grp)
     test_mesh_emitter(grp)
+    test_mesh_restriction(grp)
+    test_spline_emitter(grp)
     test_collide(em, grp)
     test_push(em, grp)
     timing(em, grp, 100_000, "100k")
