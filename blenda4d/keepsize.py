@@ -272,6 +272,94 @@ def steps(win, widths):
         yield
 
 
+# --- the create column's left edge -----------------------------------------------------------------------------------------------
+# The create column is the viewport's toolbar strip, moved to its right edge. Dragging the strip's edge would make Blender
+# widen the strip in whole toolbar columns and leave an empty band; in C4D that edge is the border between the viewport and
+# the managers. So once such a drag ends, the strip goes back to its width and the border moves by what it gained.
+RGN_TYPE_TOOLS, RGN_ALIGN_RIGHT = 5, 4
+
+
+class _RegionHead(ctypes.Structure):
+    """The fields of Blender's ARegion from winx to sizey (DNA_screen_types.h, Blender 5.2): winx, winy, category_scroll,
+    regiontype, alignment, flag, sizex."""
+    _fields_ = [("winx", ctypes.c_short), ("winy", ctypes.c_short), ("category_scroll", ctypes.c_int),
+                ("regiontype", ctypes.c_short), ("alignment", ctypes.c_short), ("flag", ctypes.c_short),
+                ("sizex", ctypes.c_short), ("sizey", ctypes.c_short)]
+
+
+def _head(region):
+    """The region's fields, found where winx and winy are followed by the toolbar type and right alignment, and only
+    when exactly one such place agrees with what Blender says; else None and nothing is written."""
+    base = region.as_pointer()
+    if not base:
+        return None
+    w, h = region.width, region.height
+    found = []
+    for off in range(0, 400, 2):
+        hd = _RegionHead.from_address(base + off)
+        if hd.winx == w and hd.winy == h and hd.regiontype == RGN_TYPE_TOOLS and hd.alignment & 0x0F == RGN_ALIGN_RIGHT and hd.sizex > 0:
+            found.append(hd)
+    return found[0] if len(found) == 1 else None
+
+
+_strip = {}                  # area pointer -> {"sizex": its width in Blender's units while it was right, "width": last seen}
+
+
+def _dragging(win):
+    try:
+        return any(op.bl_idname in {"SCREEN_OT_region_scale", "SCREEN_OT_area_move"} for op in win.modal_operators)
+    except AttributeError:
+        return False
+
+
+def _strips(win):
+    """Put a hand-widened create column back to its width and give the width to the managers (see above)."""
+    want = build.px(build.CREATE_PX) - 1                  # the strip, without the area border
+    scaling = _dragging(win)
+    for a in win.screen.areas:
+        if a.type != "VIEW_3D" or not len(a.spaces):
+            continue
+        r = next((r for r in a.regions if r.type == "TOOLS"), None)
+        if r is None or r.alignment != "RIGHT":
+            continue
+        key = a.as_pointer()
+        seen = _strip.setdefault(key, {"sizex": None, "width": r.width, "shown": False, "scaled": False})
+        shown = a.spaces.active.show_region_toolbar and r.width >= 2
+        if scaling and seen["shown"]:
+            seen["scaled"] = True                          # a drag is on while the strip shows
+        if not shown:                                      # dragged to the right, Blender hides the strip: it comes back
+            if seen["scaled"] and seen["shown"] and not scaling:
+                a.spaces.active.show_region_toolbar = True
+                seen["scaled"] = False
+                a.tag_redraw()
+            elif not scaling:
+                seen["shown"] = False                      # hidden on purpose (Toolbar off): it stays hidden
+            continue
+        seen["shown"] = True
+        if not scaling:
+            seen["scaled"] = False
+        if abs(r.width - want) <= 2:
+            if seen["sizex"] is None:
+                hd = _head(r)
+                if hd is not None:
+                    seen["sizex"] = hd.sizex
+            seen["width"] = r.width
+            continue
+        if r.width <= want or scaling:                     # mid-drag waits for the end
+            continue
+        hd = _head(r)
+        if hd is None:
+            continue
+        sizex = seen["sizex"] or max(1, round(hd.sizex * want / r.width))
+        by = r.width - want
+        hd.sizex = sizex
+        if not _move(win, a, "RIGHT", -by):                # the managers' border moves; Blender lays the panels out again
+            a.tag_redraw()
+        seen["width"] = want
+        for b in win.screen.areas:
+            b.tag_redraw()
+
+
 # --- when -----------------------------------------------------------------------------------------------------------------------
 def _ours(win):
     sc = win.screen
@@ -347,6 +435,12 @@ def _before(*_args):
 
 def _tick():
     _catch()
+    try:
+        for win in bpy.context.window_manager.windows:
+            if not build.busy() and _ours(win):
+                _strips(win)
+    except (AttributeError, ReferenceError):
+        pass
     return 0.0
 
 
@@ -381,6 +475,7 @@ def _catch():
 @bpy.app.handlers.persistent
 def _loaded(*_args):
     _seen.clear()
+    _strip.clear()
     _later.clear()
 
 
