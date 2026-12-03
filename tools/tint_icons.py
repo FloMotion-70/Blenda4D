@@ -245,6 +245,71 @@ def queue_dot_svg(colour):
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.2" fill="{colour}"/></svg>'
 
 
+# The Layer Manager's switches (layers_ui.py), our own drawings on a 16 x 16 grid in its measured style: thin light-grey
+# line icons (#9a9a9a) on the dark rows; a switch that is off is dimmed, View and Render turn red and get a slash, and
+# Solo and Locked light up orange when they are on (their off state is the plain grey).
+LAY_GREY, LAY_DIM, LAY_RED, LAY_ORANGE = "#9a9a9a", "#4e4e4e", "#e0605a", "#f0a33a"
+_LAY_GLYPH = {
+    "solo": '<circle cx="8" cy="8" r="6" fill="{f}" stroke="{c}" stroke-width="1.2"/>'
+            '<path d="M10.2 5.6 Q9.6 4.6 8 4.6 Q5.8 4.6 5.8 6.3 Q5.8 7.6 8 8 Q10.3 8.4 10.3 9.8 Q10.3 11.4 8 11.4 '
+            'Q6.3 11.4 5.7 10.3" fill="none" stroke="{t}" stroke-width="1.3" stroke-linecap="round"/>',
+    "view": '<path d="M1.2 8 Q8 1.8 14.8 8 Q8 14.2 1.2 8 Z" fill="none" stroke="{c}" stroke-width="1.3" '
+            'stroke-linejoin="round"/><circle cx="8" cy="8" r="2.4" fill="{c}"/>',
+    "render": '<rect x="2" y="6.2" width="12" height="7.6" rx="0.8" fill="{c}"/>'
+              '<path d="M2 4.6 L13.4 2.2 L13.8 3.9 L2.4 6.3 Z" fill="{c}"/>'
+              '<path d="M5 3.9 L6.4 5.6 M8.6 3.1 L10 4.8" stroke="#2a2a2a" stroke-width="0.9"/>',
+    "manager": '<path d="M3 2 V13 M3 6 H7 M3 10.5 H7" fill="none" stroke="{c}" stroke-width="1.3"/>'
+               '<rect x="8" y="4.8" width="6" height="2.4" fill="{c}"/><rect x="8" y="9.3" width="6" height="2.4" '
+               'fill="{c}"/><rect x="1.6" y="1" width="3" height="2.4" fill="{c}"/>',
+    "locked_off": '<rect x="3" y="7.4" width="10" height="7" rx="0.8" fill="none" stroke="{c}" stroke-width="1.3"/>'
+                  '<path d="M5.4 7.4 V5 Q5.4 2.2 8 2.2 Q10.4 2.2 10.6 4.4" fill="none" stroke="{c}" '
+                  'stroke-width="1.3" stroke-linecap="round"/>',
+    "locked_on": '<rect x="3" y="7.4" width="10" height="7" rx="0.8" fill="{c}"/>'
+                 '<path d="M5.4 7.4 V5 Q5.4 2.2 8 2.2 Q10.6 2.2 10.6 5 V7.4" fill="none" stroke="{c}" '
+                 'stroke-width="1.3"/>',
+    "animation": '<rect x="3.5" y="1.5" width="9" height="13" fill="{c}"/>'
+                 + "".join(f'<rect x="{x}" y="{y}" width="1.4" height="1.5" fill="#2a2a2a"/>'
+                           for x in (4.1, 10.5) for y in (2.5, 5.3, 8.1, 10.9)),
+    "generators": '<rect x="1.8" y="5.6" width="6.6" height="6.6" fill="none" stroke="{c}" stroke-width="1.3"/>'
+                  '<rect x="7.6" y="3.8" width="6.6" height="6.6" fill="{c}"/>',
+    "deformers": '<path d="M2.4 13.6 Q2.4 5 10 3 L13.6 2.4 L14 5.6 L10.6 6.4 Q5.8 7.8 5.8 13.6 Z" fill="{c}"/>',
+    "expressions": '<path d="M6 2 Q3.6 2 3.6 4.4 V6.6 Q3.6 8 2 8 Q3.6 8 3.6 9.4 V11.6 Q3.6 14 6 14 '
+                   'M10 2 Q12.4 2 12.4 4.4 V6.6 Q12.4 8 14 8 Q12.4 8 12.4 9.4 V11.6 Q12.4 14 10 14" '
+                   'fill="none" stroke="{c}" stroke-width="1.3"/>',
+    "xref": '<g fill="none" stroke="{c}" stroke-width="1.3"><rect x="1.4" y="6.2" width="8" height="4.6" rx="2.3" '
+            'transform="rotate(-40 5.4 8.5)"/><rect x="6.6" y="5.2" width="8" height="4.6" rx="2.3" '
+            'transform="rotate(-40 10.6 7.5)"/></g>',
+    "new": '<path d="M8 2.5 V13.5 M2.5 8 H13.5" stroke="{c}" stroke-width="1.6" stroke-linecap="round"/>',
+    "delete": '<path d="M3 4.2 H13 M6.2 4.2 V2.6 H9.8 V4.2" fill="none" stroke="{c}" stroke-width="1.3"/>'
+              '<path d="M4.2 5.6 H11.8 L11.2 14 H4.8 Z" fill="none" stroke="{c}" stroke-width="1.3" '
+              'stroke-linejoin="round"/><path d="M6.6 7.4 V12 M9.4 7.4 V12" stroke="{c}" stroke-width="1.1"/>',
+}
+SLASH = '<path d="M2.4 13.6 L13.6 2.4" stroke="{c}" stroke-width="1.6" stroke-linecap="round"/>'
+
+
+def layer_icons():
+    """name -> SVG text of every Layer Manager icon (lay_<switch>_<on|off>__layers, lay_new, lay_delete)."""
+    wrap = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">{}</svg>'
+    out = {}
+    for key in ("solo", "view", "render", "manager", "locked", "animation", "generators", "deformers",
+                "expressions", "xref"):
+        for on in (True, False):
+            if key == "solo":
+                body = _LAY_GLYPH["solo"].format(f=LAY_ORANGE if on else "none", c=LAY_ORANGE if on else LAY_GREY,
+                                                 t="#2a2a2a" if on else LAY_GREY)
+            elif key == "locked":
+                body = _LAY_GLYPH["locked_on" if on else "locked_off"].format(c=LAY_ORANGE if on else LAY_GREY)
+            elif key in ("view", "render"):
+                c = LAY_GREY if on else LAY_RED
+                body = _LAY_GLYPH[key].format(c=c) + ("" if on else SLASH.format(c=c))
+            else:
+                body = _LAY_GLYPH[key].format(c=LAY_GREY if on else LAY_DIM)
+            out[f"lay_{key}_{'on' if on else 'off'}__layers"] = wrap.format(body)
+    out["lay_new__layers"] = wrap.format(_LAY_GLYPH["new"].format(c="#c8c8c8"))
+    out["lay_delete__layers"] = wrap.format(_LAY_GLYPH["delete"].format(c="#c8c8c8"))
+    return out
+
+
 KEEP = {"phong__om.png"}             # drawn by hand (the Object Manager's Phong tag, from the private kit's own icons): kept as is
 
 
@@ -258,7 +323,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--size", type=int, default=64)
     ap.add_argument("--blender", default=BLENDER)
+    ap.add_argument("--only", choices=("layers",), help="draw only this set (nothing is downloaded or removed)")
     args = ap.parse_args()
+    if args.only == "layers":
+        for name, svg in layer_icons().items():
+            rasterise(svg, os.path.join(OUT, name + ".png"), args.size)
+        print(f"{len(layer_icons())} layer icons in {OUT}")
+        return 0
     uses = ask_blender(args.blender) if os.path.exists(args.blender) else None
     if uses is None:
         print("no Blender answer; using the fallback table")
@@ -313,6 +384,9 @@ def main():
             name = f"dots_{top}_{bottom}__om.png"
             rasterise(dots_svg(c1, c2), os.path.join(OUT, name), args.size)
             made.add(name)
+    for name, svg in layer_icons().items():
+        rasterise(svg, os.path.join(OUT, name + ".png"), args.size)
+        made.add(name + ".png")
     made |= KEEP
     for f in os.listdir(OUT):
         if f.endswith((".png", ".dat")) and f not in made:
