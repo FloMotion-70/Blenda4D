@@ -196,7 +196,7 @@ def create(context, k):
         for g in [o for o in sel if o.get("b4d_type") in MOGENS + fx.NESTS]:  # a selected Cloner (or Group) takes it at once
             add_effector(g, ob, gen_list(g, context))
     else:
-        for e in [o for o in sel if fx.is_effector(o) or _particle_force(o)]:   # a selected effector or force takes the field
+        for e in [o for o in sel if fx.is_effector(o)]:                     # a selected effector takes the field
             add_field(e, ob)
         subject = getattr(context.window_manager, "b4d_am_subject", "")
         if subject.startswith("OTAG:"):                                     # made from a tag's page: it joins that page's list
@@ -216,12 +216,6 @@ def create(context, k):
                         t.use_fields = True
                     field_tags._touch(owner)
     return ob
-
-
-def _particle_force(ob):
-    """A particle force (Gravity, Wind, Field Force, ...): it takes fields like an effector."""
-    from . import particles
-    return ob is not None and particles.kind(ob) in particles.FORCES
 
 
 def add_effector(gen, eff, lst="b4d_fx_list"):
@@ -541,7 +535,7 @@ def drop(context, objs, event):
         for o in objs:
             if fx.is_effector(o) and o != ob:
                 add_effector(ob, o); took = True
-    elif (fx.is_effector(ob) or _particle_force(ob) or (ob is not None and ob.get("b4d_type") == "polyfx")) and tab == "FIELDS":
+    elif (fx.is_effector(ob) or (ob is not None and ob.get("b4d_type") == "polyfx")) and tab == "FIELDS":
         for o in objs:
             if fx.is_field(o):
                 add_field(ob, o); took = True
