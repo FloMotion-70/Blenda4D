@@ -486,10 +486,9 @@ def _layers():
 
 
 def layer_cells(context):
-    """1 while the scene has layers: the Object Manager then shows the layer chip column before the dots. A scene
-    without layers keeps the rows exactly as before."""
-    L = _layers()
-    return 1 if L is not None and len(L.items(context.scene)) else 0
+    """1 while layers are on (Blenda mode): the Object Manager shows the layer chip column before the dots, an empty
+    grey chip for an object on no layer."""
+    return 1 if _layers() is not None else 0
 
 
 def layer_x(context, region, rows=None):
@@ -2473,6 +2472,9 @@ def _redraw_om():
     return 0.5 if any(t >= now for t in _preview_wait.values()) else None
 
 
+LAYER_NONE = (0.27, 0.27, 0.28, 1.0)    # the layer chip of an object on no layer
+
+
 def _draw_swatches(context, region, rows):
     """The material tags after each row, painted here (a picture in the panel would be a Blender drag source and take
     the mouse away from the Object Manager's own click and drag)."""
@@ -2492,10 +2494,10 @@ def _draw_swatches(context, region, rows):
             continue
         cy = (b + t) / 2
         lay = L.of(ob, context.scene) if L is not None else None
-        if lay is not None:                               # the layer chip: a small square in the layer's colour
-            w, h = 0.36 * u, 0.30 * u
+        if L is not None:                                 # the layer chip: a small square in the layer's colour,
+            w, h = 0.36 * u, 0.30 * u                     # an empty grey one for an object on no layer
             cx = sx - 0.5 * u
-            flat.uniform_float("color", (*lay.color, 1.0))
+            flat.uniform_float("color", (*lay.color, 1.0) if lay is not None else LAYER_NONE)
             batch_for_shader(flat, "TRI_FAN", {"pos": [(cx - w, cy - h), (cx + w, cy - h), (cx + w, cy + h),
                                                         (cx - w, cy + h)]}).draw(flat)
         for attr, dy in (("hide_viewport", 0.17), ("hide_render", -0.17)):     # C4D's stacked visibility dots
