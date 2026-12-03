@@ -516,6 +516,57 @@ def remove_tag(ob, slot):
     ob.update_tag()
 
 
+def _mat_cells(context, region, rows, ob):
+    """(slot, x0, x1) of each material tag on the object's row, left to right."""
+    return [(t[2],) + tag_cell(context, region, rows, ob, k) for k, t in enumerate(_tags(ob)) if t[1] is not None]
+
+
+def tag_gap(context, region, rows, ob, x):
+    """Which gap between the object's material tags region x is nearest: 0 before the first, n after the last."""
+    cells = _mat_cells(context, region, rows, ob)
+    edges = [c[1] for c in cells] + [cells[-1][2]] if cells else []
+    return min(range(len(edges)), key=lambda g: abs(edges[g] - x)) if edges else None
+
+
+def reorder_tag(ob, slot, gap):
+    """Moves material tag `slot` into the gap before the gap-th material tag (len: after the last), with its settings.
+    The faces keep their materials; the rightmost tag is the one that shows (C4D). Returns the tag's new slot, or None
+    when it stays where it is."""
+    from . import material_tag
+    slots = [i for i, sl in enumerate(ob.material_slots) if sl.material]
+    if slot not in slots:
+        return None
+    pos = slots.index(slot)
+    new_pos = gap - (gap > pos)
+    if new_pos == pos:
+        return None
+    material_tag.ensure(ob)
+    order = list(range(len(ob.material_slots)))             # order[new slot] = old slot
+    order.remove(slot)
+    order.insert(slots[new_pos] if new_pos < pos else slots[new_pos], slot)
+    links = [sl.link for sl in ob.material_slots]
+    mats = [(sl.material, ob.data.materials[i]) for i, sl in enumerate(ob.material_slots)]
+    for i, old in enumerate(order):
+        ob.material_slots[i].link = "DATA"
+        ob.data.materials[i] = mats[old][1]
+        ob.material_slots[i].link = links[old]
+        if links[old] == "OBJECT":
+            ob.material_slots[i].material = mats[old][0]
+    me = ob.data
+    if ob.type == "MESH" and len(me.polygons):              # faces with materials by face keep theirs
+        new_of = {old: i for i, old in enumerate(order)}
+        idx = [0] * len(me.polygons)
+        me.polygons.foreach_get("material_index", idx)
+        me.polygons.foreach_set("material_index", [new_of.get(v, v) for v in idx])
+    tags = ob.b4d_mat_tags
+    tags.move(slot, order.index(slot))
+    show_last(ob)
+    if ob.type == "MESH":
+        me.update()
+    ob.update_tag()
+    return order.index(slot)
+
+
 def show_last(ob):
     """C4D: the rightmost material tag is the one that shows. Generators follow it on their own (primitives.py); a
     plain mesh whose faces all wear one material is moved to the last tag. A mesh with materials by face is left as
@@ -562,6 +613,19 @@ class BLENDA4D_OT_om_drag(bpy.types.Operator):
             return "AFTER:" + ob.name
         return "INTO:" + ob.name
 
+    def _gap(self, context, event):
+        """Dragging a material tag along its own row: TAGGAP:name:gap, the place between the tags it will go (C4D)."""
+        if not self.tag or self.copy or event.ctrl or event.oskey:
+            return ""
+        i = row_at(context, self.region, event.mouse_y)
+        if not 0 <= i < len(self.rows) or self.rows[i][0].name != self.tag[0]:
+            return ""
+        ob = self.rows[i][0]
+        if event.mouse_x - self.region.x < status_x(context, self.region, self.rows) + 1.5 * _unit(self.region):
+            return ""
+        g = tag_gap(context, self.region, self.rows, ob, event.mouse_x - self.region.x)
+        return "" if g is None else f"TAGGAP:{ob.name}:{g}"
+
     def invoke(self, context, event):
         self.region = context.region
         self.rows = visible_rows(context)
@@ -578,6 +642,10 @@ class BLENDA4D_OT_om_drag(bpy.types.Operator):
         if hit is None and x >= sxx + 2 * _unit(self.region):
             return {"PASS_THROUGH"}                       # empty space in the tag column: om_box draws a box of tags
         self.tag = (hit[0].name, hit[1]) if hit else None          # a material tag swatch: the tag is dragged
+        if hit:                                           # and it is the selected tag from the press on (C4D)
+            from . import material_tag
+            context.window_manager.b4d_am_subject = f"{material_tag.SUBJECT}:{hit[0].name}:{hit[1]}"
+            set_tags(context, [hit])
         src = self.rows[i][0]
         self.src_name = src.name
         self.objs = [src] + ([o for o in context.selected_objects if o != src] if src.select_get() else [])
@@ -599,7 +667,7 @@ class BLENDA4D_OT_om_drag(bpy.types.Operator):
     def modal(self, context, event):
         wm = context.window_manager
         if event.type in {"MOUSEMOVE", "INBETWEEN_MOUSEMOVE"}:
-            t = self._target(context, event)
+            t = self._gap(context, event) or self._target(context, event)
             _drag_mouse[:] = [event.mouse_x - self.region.x, event.mouse_y - self.region.y]
             if t != wm.b4d_om_drop:
                 context.window.cursor_modal_set("STOP" if t in ("SELF", "") else "DEFAULT")
@@ -609,6 +677,18 @@ class BLENDA4D_OT_om_drag(bpy.types.Operator):
         if event.type == "LEFTMOUSE" and event.value == "RELEASE":
             self._end(context)
             if any(f(context, self.objs, event) for f in OM_DROP):     # let go over a tag's page: fills its object field
+                return {"FINISHED"}
+            gap = self._gap(context, event)
+            if gap:                                       # along its own row: the tag moves between the others
+                src = bpy.data.objects.get(self.tag[0])
+                new = reorder_tag(src, self.tag[1], int(gap.rpartition(":")[2])) if src else None
+                if new is None:
+                    return {"CANCELLED"}
+                from . import material_tag
+                context.window_manager.b4d_am_subject = f"{material_tag.SUBJECT}:{src.name}:{new}"
+                set_tags(context, [(src, new)])
+                for a in context.screen.areas:
+                    a.tag_redraw()
                 return {"FINISHED"}
             if self.tag:                                  # a tag let go on a row: it goes to that object (Cmd/Ctrl: a copy)
                 i = row_at(context, self.region, event.mouse_y)
@@ -2542,6 +2622,15 @@ def _draw_drop(context, region, rows, drop, shader):
         y = top if kind == "BEFORE" else bottom
         x0, _tx = _name_x(context, region, depth)
         _rect(shader, x0, y - 1 * s, name_end, y + 1 * s, (0.92, 0.92, 0.92, 1.0))
+    elif kind == "TAGGAP" and name.rpartition(":")[0] in names:
+        oname, _s2, g = name.rpartition(":")
+        i = names.index(oname)
+        cells = _mat_cells(context, region, rows, rows[i][0])
+        if cells:
+            g = min(int(g), len(cells))
+            x = cells[g][1] if g < len(cells) else cells[-1][2]
+            bottom, top = _row_y(region, i)
+            _rect(shader, x - 1 * s, bottom + 2 * s, x + 1 * s, top - 2 * s, (0.95, 0.95, 0.95, 1.0))
     elif kind == "INTO" and name in names:
         i = names.index(name)
         bottom, top = _row_y(region, i)
@@ -2578,7 +2667,9 @@ def _draw_drop(context, region, rows, drop, shader):
         mx, my = _drag_mouse
         bx, by, b = mx + 14 * s, my - 22 * s, 7 * s
         lines = [(bx, by), (bx + b, by), (bx + b, by), (bx + b, by + b), (bx + b, by + b), (bx, by + b), (bx, by + b), (bx, by)]
-        if kind == "INTO":
+        if kind == "TAGGAP":
+            pass                                          # a tag moving along its row: the box alone (C4D)
+        elif kind == "INTO":
             ax, ay = bx + b / 2, by + b + 9 * s
             lines += [(ax, ay), (ax, by + b + 2 * s), (ax, by + b + 2 * s), (ax - 2.5 * s, by + b + 4.5 * s), (ax, by + b + 2 * s), (ax + 2.5 * s, by + b + 4.5 * s)]
         else:
