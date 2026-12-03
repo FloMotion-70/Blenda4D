@@ -140,6 +140,17 @@ def prim_handles(ob):
         sized("Size")
     elif k == "figure":
         add("Height", Z * get("Height") * CM / 2, Z, "Height")
+    elif k == "cyc":                                                  # floor from -Length/2 back to the wall at +Length/2
+        w, h, ln = get("Width"), get("Height"), get("Length")
+        c = min(get("Curve"), h, ln)
+        add("Width", Vector((w / 2, -ln / 2 + (ln - c) / 2, 0)) * CM, X, "Width")
+        add("Length", -Y * ln * CM / 2, -Y, "Length")
+        add("Height", Vector((0, ln / 2, h)) * CM, Z, "Height", scale=1.0)
+        at = Vector((0, ln / 2 - c, 0)) * CM                          # where the floor starts to bend up
+
+        def put(new, start, ln=ln, h=h):
+            _pset(mod, "Curve", min(max(ln / 2 - new.dot(R @ Y) / CM, 0.0), h, ln))
+        out.append(Handle("Curve", R @ at, put, axis=R @ -Y, readout=lambda: _cm(get("Curve"))))
     return out
 
 
