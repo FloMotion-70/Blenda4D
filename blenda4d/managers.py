@@ -1733,6 +1733,9 @@ class BLENDA4D_PT_attributes(roles.RolePanel, bpy.types.Panel):
         from . import phong
         if phong.draw_page(layout, context):              # the Phong Break Selection tool's options
             return
+        from . import lastop
+        if lastop.draw_page(layout, context):             # the last modelling action's settings (GH #16)
+            return
         fn = AM_SUBJECTS.get(wm.b4d_am_subject.partition(":")[0])
         if fn is not None and wm.b4d_am_subject.startswith(("MAT:", "OTAG:")) and fn(layout, context, ob):
             return                                         # a material picked in the Material Manager
