@@ -255,6 +255,86 @@ def test_mappers(em, grp):
     particles.sync(sc)
 
 
+def test_mesh_emitter(grp):
+    """Mesh Emitter: made with a mesh selected it emits from it; Surface spots lie on the faces and leave along the
+    normal; Points sit on the vertices; Volume spots are inside."""
+    sc = bpy.context.scene
+    bpy.ops.mesh.primitive_plane_add(size=2.0, location=(0, 0, 3.0))
+    plane = bpy.context.object
+    new = make("pt_meshemitter")
+    me = next(o for o in new if o.get("b4d_type") == "pt_meshemitter")
+    check(me.b4d_pe_object == plane and me.b4d_pe_group == grp, "Mesh Emitter made with a plane selected emits from it")
+    others = [o for k, o in particles.stages_of(grp, sc) if k == "pt_emitter"]
+    for o in others:
+        o.hide_viewport = True
+    me.b4d_pe_rate = 300.0
+    me.b4d_pe_life = 0.0
+    particles.sync(sc)
+    play_to(1)
+    pc = cloud(grp)
+    pos, vel = attr(pc, "position"), attr(pc, "velocity")
+    check(pc.n >= 8 and all(abs(p[2] - 3.0) < 0.05 and abs(p[0]) <= 1.01 and abs(p[1]) <= 1.01 for p in pos),
+          f"Surface: born on the plane ({pc.n})")
+    check(all(v[2] > 0.99 and abs(v[0]) < 1e-3 for v in vel), "and leave along its normal at 100 cm/s")
+    check("_n" not in pc.data, "the leaving direction is not kept on the particles")
+    play_to(30)
+    n = cloud(grp).n
+    check(280 <= n <= 320, f"Rate 300 per second: about 300 after a second ({n})")
+    me.b4d_pe_source = "POINTS"
+    particles.sync(sc)
+    play_to(1)
+    pos = attr(cloud(grp), "position")
+    check(pos and all(abs(abs(p[0]) - 1) < 1e-3 and abs(abs(p[1]) - 1) < 1e-3 for p in pos), "Points: born on the vertices")
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0, 0, 3.0))
+    cube = bpy.context.object
+    me.b4d_pe_object = cube
+    me.b4d_pe_source = "VOLUME"
+    particles.sync(sc)
+    play_to(1)
+    pc = cloud(grp)
+    pos = attr(pc, "position")
+    check(pc.n >= 5 and all(max(abs(p[0]), abs(p[1]), abs(p[2] - 3.0)) <= 0.51 for p in pos), f"Volume: born inside the cube ({pc.n})")
+    for o in (me, plane, cube):
+        bpy.data.objects.remove(o)
+    for o in others:
+        o.hide_viewport = False
+    particles.sync(sc)
+
+
+def test_collide(em, grp):
+    """Collide: particles fired at a floor with a Collider Body tag stop at it and bounce; Kill removes them."""
+    sc = bpy.context.scene
+    bpy.ops.mesh.primitive_plane_add(size=20.0, location=(0, 0, -1.0))
+    floor = bpy.context.object
+    bpy.ops.rigidbody.object_add(type="PASSIVE")
+    em.rotation_euler = (-1.5708, 0.0, 0.0)              # fire straight down
+    em.b4d_pe_speed = 300.0
+    em.b4d_pe_life = 0.0
+    col = next(o for o in make("pt_collide") if o.get("b4d_type") == "pt_collide")
+    particles.sync(sc)
+    play_to(40)
+    pc = cloud(grp)
+    zs = [p[2] for p in attr(pc, "position")]
+    check(min(zs) > -1.0 - 1e-3, f"no particle passes through the floor (lowest {min(zs):.3f})")
+    check(any(v[2] > 0.1 for v in attr(pc, "velocity")), "and some bounce back up")
+    col.b4d_pc_mode = "KILL"
+    particles.sync(sc)
+    play_to(40)
+    zs = [p[2] for p in attr(cloud(grp), "position")]
+    check(zs and min(zs) > -1.0 and max(zs) <= 0.0, f"Kill: they die at the floor ({len(zs)} still falling)")
+    floor.hide_viewport = True
+    particles.sync(sc)
+    play_to(40)
+    zs = [p[2] for p in attr(cloud(grp), "position")]
+    check(min(zs) < -1.5, "a hidden collider is not hit")
+    for o in (col, floor):
+        bpy.data.objects.remove(o)
+    em.rotation_euler = (0.0, 0.0, 0.0)
+    em.b4d_pe_speed = 100.0
+    em.b4d_pe_life = 20.0
+    particles.sync(sc)
+
+
 def volume(grp):
     """Render as Volume: the group's geometry becomes a cloud with density, color and mask grids (shown in the viewport
     here, since a headless run evaluates as the viewport does)."""
@@ -281,6 +361,8 @@ def main():
     em, grp = test_basic()
     test_stages(em, grp)
     test_mappers(em, grp)
+    test_mesh_emitter(grp)
+    test_collide(em, grp)
     timing(em, grp, 100_000, "100k")
     timing(em, grp, 1_000_000, "1M")
     volume(grp)

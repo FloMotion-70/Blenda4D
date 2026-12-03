@@ -24,22 +24,26 @@ from . import particles_nodes as pn
 
 GROUP = "pt_group"
 EMITTER = "pt_emitter"
+MESH_EMITTER = "pt_meshemitter"
+EMITTERS = (EMITTER, MESH_EMITTER)
 FORCES = ("pt_gravity", "pt_turbulence", "pt_friction")
 MAPPERS = ("pt_colormapper", "pt_datamapper")
 MOD = "Blenda Particles"
-LABELS = {"pt_emitter": "Basic Emitter", "pt_group": "Particle Group", "pt_gravity": "Gravity",
+LABELS = {"pt_emitter": "Basic Emitter", "pt_meshemitter": "Mesh Emitter", "pt_collide": "Collide", "pt_group": "Particle Group", "pt_gravity": "Gravity",
           "pt_turbulence": "Turbulence", "pt_friction": "Friction", "pt_colormapper": "Color Mapper",
           "pt_datamapper": "Data Mapper"}
 TIPS = {"pt_emitter": "Makes particles: where they are born, how fast and which way they go, how long they live",
+        "pt_meshemitter": "Makes particles from an object: on its surface, at its points or inside it",
+        "pt_collide": "Particles hit objects that have a Collider Body tag: they bounce off them or die there",
         "pt_group": "Holds particles: emitters linked to it fill it, forces and mappers under it act only on it",
         "pt_gravity": "Pulls particles down (along the Gravity object's -Y), faster and faster",
         "pt_turbulence": "Pushes particles around in a swirling noise",
         "pt_friction": "Slows particles down, as air does: it tames turbulence",
         "pt_colormapper": "Colours particles from a gradient, by their age or their speed; it can set their light too",
         "pt_datamapper": "Changes the particles' size, light, opacity or speed through a curve, by their age or their speed"}
-ICONS = {"pt_emitter": "PARTICLES", "pt_group": "PARTICLE_POINT", "pt_gravity": "FORCE_FORCE",
+ICONS = {"pt_emitter": "PARTICLES", "pt_meshemitter": "MOD_PARTICLES", "pt_collide": "MOD_PHYSICS", "pt_group": "PARTICLE_POINT", "pt_gravity": "FORCE_FORCE",
          "pt_turbulence": "FORCE_TURBULENCE", "pt_friction": "FORCE_DRAG", "pt_colormapper": "COLOR", "pt_datamapper": "FCURVE"}
-ORDER = ("pt_emitter", "pt_group", "pt_gravity", "pt_turbulence", "pt_friction", "pt_colormapper", "pt_datamapper")
+ORDER = ("pt_emitter", "pt_meshemitter", "pt_group", "pt_gravity", "pt_turbulence", "pt_friction", "pt_colormapper", "pt_datamapper", "pt_collide")
 
 
 def kind(ob):
@@ -123,6 +127,23 @@ def _props():
         ("AXIS", "Axis", "Along the emitter's Z axis, spread inside a cone"),
         ("RADIAL", "Radial", "Outward from the emitter's centre"),
         ("RANDOM", "Random", "Every way at random")], default="AXIS", **rb)
+    O.b4d_pe_mdir = P.EnumProperty(name="Direction", items=[
+        ("NORMAL", "Normal", "Straight out of the surface, spread inside a cone"),
+        ("RANDOM", "Random", "Every way at random")], default="NORMAL", **rb)
+    O.b4d_pe_object = P.PointerProperty(name="Object", type=bpy.types.Object, poll=lambda s, o: o.type == "MESH" and kind(o) is None,
+                                        description="The object particles are made from", **rb)
+    O.b4d_pe_source = P.EnumProperty(name="Emit From", items=[
+        ("SURFACE", "Surface", "Anywhere on its faces, evenly by area"),
+        ("POINTS", "Points", "At its points"),
+        ("VOLUME", "Volume", "Anywhere inside it (it must be closed)")], default="SURFACE", **rb)
+    # Collide
+    O.b4d_pc_mode = P.EnumProperty(name="Mode", items=[
+        ("BOUNCE", "Bounce", "Particles bounce off what they hit"),
+        ("KILL", "Kill", "Particles die where they hit")], default="BOUNCE", **rb)
+    O.b4d_pc_bounce = P.FloatProperty(name="Bounce", default=50.0, min=0.0, soft_max=100.0, subtype="PERCENTAGE",
+                                      description="How much of its speed into the surface a particle keeps, coming back out", **live)
+    O.b4d_pc_friction = P.FloatProperty(name="Friction", default=10.0, min=0.0, max=100.0, subtype="PERCENTAGE",
+                                        description="How much of its speed along the surface a particle loses when it hits", **live)
     O.b4d_pe_spread = P.FloatProperty(name="Spread", default=0.0, min=0.0, max=math.pi, subtype="ANGLE",
                                       description="The width of the cone particles leave in", **live)
     O.b4d_pe_pradius = P.FloatProperty(name="Radius", default=1.0, min=0.0, description="Each particle's radius in cm", **live)
@@ -202,7 +223,8 @@ PROPS = ("b4d_pe_group", "b4d_pe_mode", "b4d_pe_rate", "b4d_pe_per", "b4d_pf_fri
          "b4d_pe_color_mode", "b4d_pe_color", "b4d_pg_draw", "b4d_pg_dot", "b4d_pg_render", "b4d_pg_falloff", "b4d_pg_opacity", "b4d_pg_glow",
          "b4d_pg_density", "b4d_pg_vol_size", "b4d_pg_vol_grow", "b4d_pg_voxel", "b4d_pg_noise", "b4d_pg_noise_scale", "b4d_pg_vol_view", "b4d_pf_accel", "b4d_pf_strength",
          "b4d_pf_scale", "b4d_pf_frequency", "b4d_pm_mode", "b4d_pm_max_speed", "b4d_pm_strength",
-         "b4d_pm_into_color", "b4d_pm_into_lum", "b4d_pm_lum", "b4d_pm_target", "b4d_pm_lower", "b4d_pm_upper")
+         "b4d_pm_into_color", "b4d_pm_into_lum", "b4d_pm_lum", "b4d_pm_target", "b4d_pm_lower", "b4d_pm_upper",
+         "b4d_pe_mdir", "b4d_pe_object", "b4d_pe_source", "b4d_pc_mode", "b4d_pc_bounce", "b4d_pc_friction")
 
 
 # --- the stages of a group -----------------------------------------------------------------------------------------
@@ -246,7 +268,7 @@ def stages_of(group, scene):
         k = kind(o)
         if k is None or k == GROUP or not enabled(o):
             continue
-        if k == EMITTER:
+        if k in EMITTERS:
             if o.b4d_pe_group == group:
                 out.append((k, o))
         else:
@@ -262,6 +284,12 @@ def _signature(group, stages):
         extra = ""
         if k == EMITTER:
             extra = f"{o.b4d_pe_mode}:{o.b4d_pe_per}:{o.b4d_pe_shape}:{o.b4d_pe_direction}:{o.b4d_pe_color_mode}"
+        elif k == MESH_EMITTER:
+            src = o.b4d_pe_object
+            extra = (f"{o.b4d_pe_mode}:{o.b4d_pe_per}:{o.b4d_pe_source}:{o.b4d_pe_mdir}:{o.b4d_pe_color_mode}:"
+                     f"{src.name if src else ''}")
+        elif k == "pt_collide":
+            extra = f"{o.b4d_pc_mode}:" + ",".join(c.name for c in pn.colliders(group.users_scene[0] if group.users_scene else bpy.context.scene))
         elif k == "pt_colormapper":
             extra = f"{o.b4d_pm_mode}:{o.b4d_pm_into_color}:{o.b4d_pm_into_lum}"
         elif k == "pt_datamapper":
@@ -327,14 +355,18 @@ def make_group(context):
 
 
 def create(context, k):
+    picked = context.view_layer.objects.active
     if k == GROUP:
         ob = make_group(context)
     else:
         ob = _new_empty(context, k)
         ob.location = context.scene.cursor.location
-    if k == EMITTER:
+    if k in EMITTERS:
         g = next(iter(groups(context.scene)), None) or make_group(context)
         ob.b4d_pe_group = g
+        if k == MESH_EMITTER and picked is not None and picked.type == "MESH" and kind(picked) is None and picked.select_get():
+            ob.b4d_pe_object = picked                  # made with an object selected: emit from it
+            ob.location = picked.matrix_world.translation
     elif k != GROUP:
         sel = context.view_layer.objects.active
         if sel is not None and kind(sel) == GROUP and sel.select_get():        # made with a group selected: only that group
@@ -396,8 +428,16 @@ class BLENDA4D_OT_pt_create_group(bpy.types.Operator):
 
 def page_emission(col, ob):
     c = col.column()
-    c.prop(ob, "b4d_pe_shape")
-    if ob.b4d_pe_shape in ("RECTANGLE", "CUBE"):
+    if kind(ob) == MESH_EMITTER:
+        c.prop(ob, "b4d_pe_object")
+        _seg(c, ob, "b4d_pe_source", "Emit From")
+        if ob.b4d_pe_object is None:
+            _wrapped(c, "Pick the object to emit from (or select it before making the Mesh Emitter)")
+    else:
+        c.prop(ob, "b4d_pe_shape")
+    if kind(ob) == MESH_EMITTER:
+        pass
+    elif ob.b4d_pe_shape in ("RECTANGLE", "CUBE"):
         s = c.column(align=True)
         for i, a in enumerate("XYZ"):
             if ob.b4d_pe_shape == "RECTANGLE" and a == "Z":
@@ -431,9 +471,14 @@ def page_properties(col, ob):
         r = c.column(align=True); r.prop(ob, "b4d_pe_life"); r.prop(ob, "b4d_pe_life_var", text="Lifetime Variance")
     if _section(c, ob, "vel", "Velocity"):
         r = c.column(align=True); r.prop(ob, "b4d_pe_speed"); r.prop(ob, "b4d_pe_speed_var", text="Speed Variance")
-        c.prop(ob, "b4d_pe_direction")
-        if ob.b4d_pe_direction == "AXIS":
-            c.prop(ob, "b4d_pe_spread")
+        if kind(ob) == MESH_EMITTER:
+            c.prop(ob, "b4d_pe_mdir")
+            if ob.b4d_pe_mdir == "NORMAL":
+                c.prop(ob, "b4d_pe_spread")
+        else:
+            c.prop(ob, "b4d_pe_direction")
+            if ob.b4d_pe_direction == "AXIS":
+                c.prop(ob, "b4d_pe_spread")
     if _section(c, ob, "color", "Color"):
         _seg(c, ob, "b4d_pe_color_mode", "Sample Mode")
         if ob.b4d_pe_color_mode == "CONSTANT":
@@ -463,7 +508,7 @@ def page_group(col, ob):
         c.prop(ob, "b4d_pg_dot")
     n = count(ob)
     c.label(text=f"Particles now: {n:,}", icon="PARTICLE_POINT")
-    emitters = [o.name for k, o in stages_of(ob, bpy.context.scene) if k == EMITTER]
+    emitters = [o.name for k, o in stages_of(ob, bpy.context.scene) if k in EMITTERS]
     if not emitters:
         c.label(text="No emitter is linked to this group", icon="INFO")
 
@@ -535,6 +580,19 @@ def page_datamapper(col, ob):
     if node is not None:
         c.label(text="Curve: " + ("birth to end of life" if ob.b4d_pm_mode == "AGE" else "still to Maximum Speed"))
         c.template_curve_mapping(node, "mapping")
+
+
+def page_collide(col, ob):
+    c = col.column()
+    _seg(c, ob, "b4d_pc_mode", "Mode")
+    if ob.b4d_pc_mode == "BOUNCE":
+        c.prop(ob, "b4d_pc_bounce"); c.prop(ob, "b4d_pc_friction")
+    hits = pn.colliders(bpy.context.scene)
+    c.separator()
+    if hits:
+        _wrapped(c, "Hits: " + ", ".join(o.name for o in hits), icon="MOD_PHYSICS")
+    else:
+        _wrapped(c, "Nothing to hit yet: give an object a Collider Body tag (Simulation tags)")
 
 
 def _scope_hint(col, ob):
@@ -633,6 +691,9 @@ def register():
     _props()
     pages = {"pt_emitter": ([("EMISSION", "Emission"), ("PROPERTIES", "Properties")],
                             {"EMISSION": page_emission, "PROPERTIES": page_properties}),
+             "pt_meshemitter": ([("EMISSION", "Emission"), ("PROPERTIES", "Properties")],
+                                {"EMISSION": page_emission, "PROPERTIES": page_properties}),
+             "pt_collide": ([("COLLIDE", "Collide")], {"COLLIDE": _with_scope(page_collide)}),
              "pt_group": ([("GROUP", "Group"), ("RENDER", "Render")], {"GROUP": page_group, "RENDER": page_render}),
              "pt_gravity": ([("FORCE", "Force")], {"FORCE": _with_scope(page_gravity)}),
              "pt_turbulence": ([("FORCE", "Force")], {"FORCE": _with_scope(page_turbulence)}),

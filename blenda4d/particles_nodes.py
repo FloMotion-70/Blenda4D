@@ -197,23 +197,103 @@ def _direction(b, e, ident, seed, local_pos):
     return b.xyz(b.math("MULTIPLY", s, b.math("COSINE", a)), c, b.math("MULTIPLY", s, b.math("SINE", a)))
 
 
+def _mesh_points(b, e, count, seed):
+    """Up to count points on the Mesh Emitter's object (its Surface, its Points or inside its Volume), each with the
+    direction it leaves in stored as "_n": the surface normal (a random direction inside a volume)."""
+    src = b.object_info(e.b4d_pe_object).outputs["Geometry"]
+    frame = b.new("GeometryNodeInputSceneTime").outputs["Frame"]
+    step_seed = b.math("ADD", b.math("MULTIPLY", frame, 7919.0), b.math("MULTIPLY", seed, 104729.0))   # new spots each frame
+    idx = b.new("GeometryNodeInputIndex").outputs[0]
+    how = e.b4d_pe_source
+    if how == "POINTS":
+        pts = b.new("GeometryNodePoints")
+        b.put(pts.inputs["Count"], count)
+        ds = b.new("GeometryNodeAttributeDomainSize", component="MESH")
+        b.l.new(src, ds.inputs["Geometry"])
+        vi = b.math("MINIMUM", b.math("FLOOR", b.math("MULTIPLY", b.rand(idx, step_seed, 71), ds.outputs["Point Count"])),
+                    b.math("SUBTRACT", ds.outputs["Point Count"], 1.0))
+
+        def on_vertex(field):
+            si = b.new("GeometryNodeSampleIndex", data_type="FLOAT_VECTOR", domain="POINT")
+            b.l.new(src, si.inputs["Geometry"]); b.put(si.inputs["Value"], field); b.put(si.inputs["Index"], vi)
+            return si.outputs[0]
+        b.put(pts.inputs["Position"], on_vertex(b.new("GeometryNodeInputPosition").outputs[0]))
+        return b.store(pts.outputs[0], "_n", "FLOAT_VECTOR", on_vertex(b.new("GeometryNodeInputNormal").outputs["Normal"]))
+    if how == "VOLUME":
+        m2v = b.new("GeometryNodeMeshToVolume")
+        b.l.new(src, m2v.inputs["Mesh"])
+        bb = b.new("GeometryNodeBoundBox")
+        b.l.new(src, bb.inputs["Geometry"])
+        ext = b.vmath("SUBTRACT", bb.outputs["Max"], bb.outputs["Min"])
+        sep = b.new("ShaderNodeSeparateXYZ"); b.put(sep.inputs[0], ext)
+        box = b.math("MAXIMUM", b.math("MULTIPLY", b.math("MULTIPLY", sep.outputs[0], sep.outputs[1]), sep.outputs[2]), 1e-9)
+        dv = b.new("GeometryNodeDistributePointsInVolume")
+        b.l.new(m2v.outputs[0], dv.inputs["Volume"])
+        b.put(dv.inputs["Density"], b.math("DIVIDE", b.math("MULTIPLY_ADD", count, 3.0, 8.0), box))   # (a box holds more)
+        b.put(dv.inputs["Seed"], step_seed)
+        pts = b.store(dv.outputs[0], "_n", "FLOAT_VECTOR", _unit(b, b.rand(idx, step_seed, 74), b.rand(idx, step_seed, 75)))
+    else:                                                                   # Surface: evenly by area
+        st = b.new("GeometryNodeAttributeStatistic", data_type="FLOAT", domain="FACE")
+        b.l.new(src, st.inputs["Geometry"]); b.put(st.inputs["Attribute"], b.new("GeometryNodeInputMeshFaceArea").outputs[0])
+        dp = b.new("GeometryNodeDistributePointsOnFaces", distribute_method="RANDOM")
+        b.l.new(src, dp.inputs["Mesh"])
+        b.put(dp.inputs["Density"], b.math("DIVIDE", b.math("MULTIPLY_ADD", count, 1.3, 8.0), b.math("MAXIMUM", st.outputs["Sum"], 1e-9)))
+        b.put(dp.inputs["Seed"], step_seed)
+        pts = b.store(dp.outputs["Points"], "_n", "FLOAT_VECTOR", dp.outputs["Normal"])
+    # a few more were made than asked for: shuffle them and keep count (spots in face order would favour the first faces)
+    sort = b.new("GeometryNodeSortElements", domain="POINT")
+    b.l.new(pts, sort.inputs["Geometry"]); b.put(sort.inputs["Sort Weight"], b.rand(idx, step_seed, 73))
+    trim = b.new("GeometryNodeDeleteGeometry", domain="POINT")
+    b.l.new(sort.outputs[0], trim.inputs["Geometry"]); b.put(trim.inputs["Selection"], b.math("GREATER_THAN", idx, b.math("SUBTRACT", count, 0.5)))
+    return trim.outputs[0]
+
+
+def _normal_cone(b, e, ident, seed, normal):
+    """Mesh Emitter: along each spot's normal, spread inside a cone of the Spread angle (or any way, Random)."""
+    u, v = b.rand(ident, seed, 21), b.rand(ident, seed, 22)
+    if e.b4d_pe_mdir == "RANDOM":
+        return _unit(b, u, v)
+    cos_max = b.driven(e, "b4d_pe_spread", "cos(var / 2)")
+    c = b.math("SUBTRACT", 1.0, b.math("MULTIPLY", u, b.math("SUBTRACT", 1.0, cos_max)))
+    sn = b.math("SQRT", b.math("MAXIMUM", b.math("SUBTRACT", 1.0, b.math("MULTIPLY", c, c)), 0.0))
+    a = b.math("MULTIPLY", v, 2 * math.pi)
+    cone = b.xyz(b.math("MULTIPLY", sn, b.math("COSINE", a)), c, b.math("MULTIPLY", sn, b.math("SINE", a)))
+    al = b.new("FunctionNodeAlignRotationToVector", axis="Y")
+    b.put(al.inputs["Vector"], normal)
+    rv = b.new("FunctionNodeRotateVector")
+    b.put(rv.inputs["Vector"], cone); b.put(rv.inputs["Rotation"], al.outputs[0])
+    return rv.outputs[0]
+
+
 def emit(b, geo, next_id, e, dt):
     """geo + the particles emitter e makes this step; returns (geo, next_id)."""
     count = _count(b, e, dt)
-    pts = b.new("GeometryNodePoints")
-    b.put(pts.inputs["Count"], count)
     idx = b.new("GeometryNodeInputIndex").outputs[0]
     ident = b.imath("ADD", next_id, idx)
     seed = b.driven(e, "b4d_pe_seed")
-    oi = b.object_info(e)
-    local = _shape_point(b, e, ident, seed)
-    tp = b.new("FunctionNodeTransformPoint")
-    b.put(tp.inputs["Vector"], local); b.put(tp.inputs["Transform"], oi.outputs["Transform"])
-    b.put(pts.inputs["Position"], tp.outputs[0])
-    td = b.new("FunctionNodeTransformDirection")
-    b.put(td.inputs["Direction"], _direction(b, e, ident, seed, local)); b.put(td.inputs["Transform"], oi.outputs["Transform"])
+    if e.get("b4d_type") == "pt_meshemitter":
+        src = e.b4d_pe_object
+        if src is None or src.type != "MESH":
+            return geo, next_id                                       # nothing to emit from yet
+        new = _mesh_points(b, e, count, seed)
+        made = b.new("GeometryNodeAttributeDomainSize", component="POINTCLOUD")
+        b.l.new(new, made.inputs["Geometry"])
+        made = made.outputs["Point Count"]
+        direction = _normal_cone(b, e, ident, seed, b.attr("_n", "FLOAT_VECTOR"))
+    else:
+        pts = b.new("GeometryNodePoints")
+        b.put(pts.inputs["Count"], count)
+        oi = b.object_info(e)
+        local = _shape_point(b, e, ident, seed)
+        tp = b.new("FunctionNodeTransformPoint")
+        b.put(tp.inputs["Vector"], local); b.put(tp.inputs["Transform"], oi.outputs["Transform"])
+        b.put(pts.inputs["Position"], tp.outputs[0])
+        td = b.new("FunctionNodeTransformDirection")
+        b.put(td.inputs["Direction"], _direction(b, e, ident, seed, local)); b.put(td.inputs["Transform"], oi.outputs["Transform"])
+        direction = td.outputs[0]
+        new, made = pts.outputs["Points"], b.math("ROUND", count)
     speed = b.spread(b.driven(e, "b4d_pe_speed", "var * 0.01"), b.rand(ident, seed, 31), b.driven(e, "b4d_pe_speed_var", "var * 0.01"))
-    vel = b.vmath("SCALE", b.vmath("NORMALIZE", td.outputs[0]), scale=speed)
+    vel = b.vmath("SCALE", b.vmath("NORMALIZE", direction), scale=speed)
     base_life = b.driven(e, "b4d_pe_life", "var / fps", (b.fps(),))
     life = b.math("MULTIPLY", b.spread(base_life, b.rand(ident, seed, 41), b.driven(e, "b4d_pe_life_var", "var / fps", (b.fps(),))),
                   b.math("GREATER_THAN", base_life, 0.0))             # a lifetime of 0 stays 0: forever
@@ -228,7 +308,6 @@ def emit(b, geo, next_id, e, dt):
         for i, ch in enumerate(("Red", "Green", "Blue")):
             b.put(col.inputs[ch], b.driven(e, f"b4d_pe_color[{i}]"))
         color = col.outputs[0]
-    new = pts.outputs["Points"]
     new = b.store(new, "velocity", "FLOAT_VECTOR", vel)
     new = b.store(new, "Color", "FLOAT_COLOR", color)
     new = b.store(new, "radius", "FLOAT", rad)
@@ -237,10 +316,14 @@ def emit(b, geo, next_id, e, dt):
     new = b.store(new, "lifetime", "FLOAT", life)
     new = b.store(new, "age", "FLOAT", 0.0)
     new = b.store(new, "id", "INT", ident)
+    if e.get("b4d_type") == "pt_meshemitter":
+        rm = b.new("GeometryNodeRemoveAttribute")                # its leaving direction is used up
+        b.l.new(new, rm.inputs["Geometry"]); rm.inputs["Name"].default_value = "_n"
+        new = rm.outputs[0]
     join = b.new("GeometryNodeJoinGeometry")
     b.l.new(new, join.inputs[0])                  # a multi-input lists the last link first: the old particles stay first
     b.l.new(geo, join.inputs[0])
-    return join.outputs[0], b.imath("ADD", next_id, b.math("ROUND", count))
+    return join.outputs[0], b.imath("ADD", next_id, made)
 
 
 # --- forces ------------------------------------------------------------------------------------------------------
@@ -374,6 +457,52 @@ def data_mapper(b, geo, m, dt):
     return b.store(geo, "velocity", "FLOAT_VECTOR", b.vmath("SCALE", b.vmath("NORMALIZE", v), scale=sp))
 
 
+def colliders(scene):
+    """The objects particles hit: every mesh with a Collider Body (or Rigid Body) tag, shown in the viewport."""
+    return sorted((o for o in scene.objects if o.type == "MESH" and o.rigid_body is not None and not o.hide_viewport
+                   and o.visible_get()), key=lambda o: o.name)
+
+
+def collide(b, geo, c, dt):
+    """Particles that would reach a collider this step bounce off it (losing Bounce's share of their speed into it and
+    Friction's share along it) or die there. A ray along each particle's path, as long as this step's travel plus its
+    radius, finds the hit."""
+    hits = colliders(b.scene)
+    if not hits:
+        return geo
+    join = b.new("GeometryNodeJoinGeometry")
+    for o in hits:
+        b.l.new(b.object_info(o).outputs["Geometry"], join.inputs[0])
+    v = b.attr("velocity", "FLOAT_VECTOR")
+    speed = b.vmath("LENGTH", v)
+    way = b.vmath("NORMALIZE", v)
+    rc = b.new("GeometryNodeRaycast", data_type="FLOAT")
+    b.l.new(join.outputs[0], rc.inputs["Target Geometry"])
+    b.put(rc.inputs["Source Position"], b.new("GeometryNodeInputPosition").outputs[0])
+    b.put(rc.inputs["Ray Direction"], way)
+    b.put(rc.inputs["Ray Length"], b.math("MULTIPLY_ADD", speed, dt, b.attr("radius", "FLOAT")))
+    hit = b.math("MULTIPLY", rc.outputs["Is Hit"], b.math("GREATER_THAN", speed, 1e-6))
+    if c.b4d_pc_mode == "KILL":
+        kill = b.new("GeometryNodeDeleteGeometry", domain="POINT")
+        b.l.new(geo, kill.inputs["Geometry"]); b.put(kill.inputs["Selection"], hit)
+        return kill.outputs[0]
+    n = b.vmath("NORMALIZE", rc.outputs["Hit Normal"])
+    into = b.vmath("SCALE", n, scale=b.vmath("DOT_PRODUCT", v, n))     # the part of the velocity into the surface
+    along = b.vmath("SUBTRACT", v, into)
+    bounced = b.vmath("SUBTRACT", b.vmath("SCALE", along, scale=b.driven(c, "b4d_pc_friction", "1 - var / 100")),
+                      b.vmath("SCALE", into, scale=b.driven(c, "b4d_pc_bounce", "var / 100")))
+    rest = b.vmath("SUBTRACT", rc.outputs["Hit Position"], b.vmath("SCALE", way, scale=b.attr("radius", "FLOAT")))
+    # one evaluation of the ray for both results (a field read after a change would cast it again from the new state)
+    cap = b.new("GeometryNodeCaptureAttribute", domain="POINT")
+    cap.capture_items.new("BOOLEAN", "hit"); cap.capture_items.new("VECTOR", "vel"); cap.capture_items.new("VECTOR", "pos")
+    b.l.new(geo, cap.inputs["Geometry"])
+    b.put(cap.inputs["hit"], hit); b.put(cap.inputs["vel"], bounced); b.put(cap.inputs["pos"], rest)
+    geo = b.store(cap.outputs["Geometry"], "velocity", "FLOAT_VECTOR", cap.outputs["vel"], selection=cap.outputs["hit"])
+    sp = b.new("GeometryNodeSetPosition")
+    b.l.new(geo, sp.inputs["Geometry"]); b.put(sp.inputs["Selection"], cap.outputs["hit"]); b.put(sp.inputs["Position"], cap.outputs["pos"])
+    return sp.outputs[0]
+
+
 # --- the step ----------------------------------------------------------------------------------------------------
 
 def integrate(b, geo, dt):
@@ -399,7 +528,7 @@ def friction(b, geo, f, dt):
 
 
 STAGES = {"pt_emitter": None, "pt_gravity": gravity, "pt_turbulence": turbulence, "pt_friction": friction,
-          "pt_colormapper": color_mapper, "pt_datamapper": data_mapper}
+          "pt_colormapper": color_mapper, "pt_datamapper": data_mapper, "pt_collide": collide}
 
 
 def needs(stages):
@@ -539,7 +668,7 @@ def build(group_ob, stages, scene):
     dt = sim_in.outputs["Delta Time"]
     geo, next_id = sim_in.outputs["Geometry"], sim_in.outputs["Next ID"]
     for kind, ob in stages:
-        if kind == "pt_emitter":
+        if kind in ("pt_emitter", "pt_meshemitter"):
             geo, next_id = emit(b, geo, next_id, ob, dt)
         elif STAGES.get(kind):
             geo = STAGES[kind](b, geo, ob, dt)
