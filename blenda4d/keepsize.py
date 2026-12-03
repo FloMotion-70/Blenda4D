@@ -360,6 +360,58 @@ def _strips(win):
             b.tag_redraw()
 
 
+class BLENDA4D_OT_strip_edge(bpy.types.Operator):
+    """The create column's left edge, as in C4D: the column keeps its width and moves with the managers' edge, so the
+    viewport on one side and the managers on the other give and take. Pressed anywhere else, the click goes on."""
+    bl_idname = "blenda4d.strip_edge"
+    bl_label = "Move the Create Column"
+    bl_options = {"INTERNAL"}
+
+    ZONE = 7                                               # pixels inside the column's left edge, at scale 1
+
+    def invoke(self, context, event):
+        a, win = context.area, context.window
+        if a is None or win is None or a.type != "VIEW_3D" or not _ours(win) or not a.spaces.active.show_region_toolbar:
+            return {"PASS_THROUGH"}
+        r = next((r for r in a.regions if r.type == "TOOLS"), None)
+        if r is None or r.alignment != "RIGHT" or r.width < 2:
+            return {"PASS_THROUGH"}
+        s = build._scale()
+        if not (r.x - 3 * s <= event.mouse_x <= r.x + self.ZONE * s and r.y <= event.mouse_y <= r.y + r.height):
+            return {"PASS_THROUGH"}                        # not on the column's left edge: Blender's own edge drags
+        self.win, self.area = win, a
+        self.start, self.moved = event.mouse_x, 0
+        win.cursor_modal_set("MOVE_X")
+        context.window_manager.modal_handler_add(self)
+        return {"RUNNING_MODAL"}
+
+    def _to(self, total):
+        """Put the border `total` pixels from where it started (as far as the panels on each side allow)."""
+        by = total - self.moved
+        if by and _move(self.win, self.area, "RIGHT", by):  # the area's size reads true only after Blender lays out
+            self.moved = total
+        for b in self.win.screen.areas:
+            b.tag_redraw()
+
+    def modal(self, context, event):
+        try:
+            if event.type == "MOUSEMOVE":
+                self._to(event.mouse_x - self.start)
+            elif event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
+                self._to(0)
+                self.win.cursor_modal_restore()
+                return {"CANCELLED"}
+            elif event.type == "LEFTMOUSE" and event.value == "RELEASE":
+                self.win.cursor_modal_restore()
+                return {"FINISHED"}
+        except ReferenceError:
+            return {"CANCELLED"}
+        return {"RUNNING_MODAL"}
+
+
+_keymaps = []
+
+
 # --- when -----------------------------------------------------------------------------------------------------------------------
 def _ours(win):
     sc = win.screen
@@ -481,6 +533,11 @@ def _loaded(*_args):
 
 def register():
     _loaded()
+    bpy.utils.register_class(BLENDA4D_OT_strip_edge)
+    kc = bpy.context.window_manager.keyconfigs.addon
+    if kc:                                                 # first in the keymap of Blender's own edge drags
+        km = kc.keymaps.new(name="Screen Editing", space_type="EMPTY", region_type="WINDOW")
+        _keymaps.append((km, km.keymap_items.new(BLENDA4D_OT_strip_edge.bl_idname, "LEFTMOUSE", "PRESS", head=True)))
     _handles.append(bpy.types.SpaceProperties.draw_handler_add(_draw, (), "WINDOW", "POST_PIXEL"))
     bpy.app.handlers.load_post.append(_loaded)
     if not bpy.app.background:
@@ -490,6 +547,16 @@ def register():
 
 
 def unregister():
+    while _keymaps:
+        km, kmi = _keymaps.pop()
+        try:
+            km.keymap_items.remove(kmi)
+        except (ReferenceError, RuntimeError):
+            pass
+    try:
+        bpy.utils.unregister_class(BLENDA4D_OT_strip_edge)
+    except RuntimeError:
+        pass
     while _handles:
         bpy.types.SpaceProperties.draw_handler_remove(_handles.pop(), "WINDOW")
     if _loaded in bpy.app.handlers.load_post:
