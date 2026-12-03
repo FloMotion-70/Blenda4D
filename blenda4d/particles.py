@@ -30,12 +30,14 @@ EMITTERS = (EMITTER, MESH_EMITTER, SPLINE_EMITTER)
 FORCES = ("pt_gravity", "pt_turbulence", "pt_friction")
 MAPPERS = ("pt_colormapper", "pt_datamapper")
 MOD = "Blenda Particles"
-LABELS = {"pt_emitter": "Basic Emitter", "pt_meshemitter": "Mesh Emitter", "pt_splineemitter": "Spline Emitter", "pt_collide": "Collide", "pt_group": "Particle Group", "pt_gravity": "Gravity",
+LABELS = {"pt_emitter": "Basic Emitter", "pt_meshemitter": "Mesh Emitter", "pt_splineemitter": "Spline Emitter", "pt_kill": "Kill", "pt_spin": "Spin", "pt_collide": "Collide", "pt_group": "Particle Group", "pt_gravity": "Gravity",
           "pt_turbulence": "Turbulence", "pt_friction": "Friction", "pt_colormapper": "Color Mapper",
           "pt_datamapper": "Data Mapper"}
 TIPS = {"pt_emitter": "Makes particles: where they are born, how fast and which way they go, how long they live",
         "pt_meshemitter": "Makes particles from an object: on its surface, at its points or inside it",
         "pt_splineemitter": "Makes particles from a spline: at its points or anywhere along it",
+        "pt_kill": "Removes particles: everywhere or inside its ball or box, at once or by a chance each second",
+        "pt_spin": "Turns particles as they fly, so the clones or objects that follow them tumble",
         "pt_collide": "Particles hit objects that have a Collider Body tag: they bounce off them or die there",
         "pt_group": "Holds particles: emitters linked to it fill it, forces and mappers under it act only on it",
         "pt_gravity": "Pulls particles down (along the Gravity object's -Y), faster and faster",
@@ -43,9 +45,9 @@ TIPS = {"pt_emitter": "Makes particles: where they are born, how fast and which 
         "pt_friction": "Slows particles down, as air does: it tames turbulence",
         "pt_colormapper": "Colours particles from a gradient, by their age or their speed; it can set their light too",
         "pt_datamapper": "Changes the particles' size, light, opacity or speed through a curve, by their age or their speed"}
-ICONS = {"pt_emitter": "PARTICLES", "pt_meshemitter": "MOD_PARTICLES", "pt_splineemitter": "PARTICLE_PATH", "pt_collide": "MOD_PHYSICS", "pt_group": "PARTICLE_POINT", "pt_gravity": "FORCE_FORCE",
+ICONS = {"pt_emitter": "PARTICLES", "pt_meshemitter": "MOD_PARTICLES", "pt_splineemitter": "PARTICLE_PATH", "pt_kill": "X", "pt_spin": "DRIVER_ROTATIONAL_DIFFERENCE", "pt_collide": "MOD_PHYSICS", "pt_group": "PARTICLE_POINT", "pt_gravity": "FORCE_FORCE",
          "pt_turbulence": "FORCE_TURBULENCE", "pt_friction": "FORCE_DRAG", "pt_colormapper": "COLOR", "pt_datamapper": "FCURVE"}
-ORDER = ("pt_emitter", "pt_meshemitter", "pt_splineemitter", "pt_group", "pt_gravity", "pt_turbulence", "pt_friction", "pt_colormapper", "pt_datamapper", "pt_collide")
+ORDER = ("pt_emitter", "pt_meshemitter", "pt_splineemitter", "pt_group", "pt_gravity", "pt_turbulence", "pt_friction", "pt_colormapper", "pt_datamapper", "pt_spin", "pt_kill", "pt_collide")
 
 
 def kind(ob):
@@ -205,6 +207,29 @@ def _props():
                                         description="How much of its speed along the surface a particle loses when it hits", **live)
     O.b4d_pc_push = P.BoolProperty(name="Push Objects", default=False,
                                    description="Particles push the Rigid Body objects they hit, by their mass and speed", **rb)
+    # Kill
+    O.b4d_pk_area = P.EnumProperty(name="Area", items=[
+        ("EVERYWHERE", "Everywhere", "Every particle it acts on"),
+        ("SPHERE", "Sphere", "Only inside a ball around the Kill object"),
+        ("BOX", "Box", "Only inside a box around the Kill object")], default="EVERYWHERE", **rb)
+    O.b4d_pk_radius = P.FloatProperty(name="Radius", default=50.0, min=0.0, description="The ball's radius in cm", **live)
+    O.b4d_pk_size = P.FloatVectorProperty(name="Size", size=3, default=(100.0, 100.0, 100.0), min=0.0,
+                                          description="The box's size in cm (X, Y, Z)", **live)
+    O.b4d_pk_chance = P.FloatProperty(name="Chance", default=100.0, min=0.0, max=100.0, subtype="PERCENTAGE",
+                                      description="How likely a particle is to die each second (100: at once)", **live)
+    # Spin
+    O.b4d_ps_time = P.FloatProperty(name="Time", default=1.0, min=0.01, unit="TIME_ABSOLUTE",
+                                    description="Seconds for one full turn", **live)
+    O.b4d_ps_var = P.FloatProperty(name="Variation", default=0.0, min=0.0, max=200.0, subtype="PERCENTAGE",
+                                   description="Spread of the speed of turning, half each way (50%: 75% to 125%)", **live)
+    O.b4d_ps_friction = P.FloatProperty(name="Friction", default=0.0, min=0.0, max=100.0, subtype="PERCENTAGE",
+                                        description="How much of its turning a particle loses each second of its age", **live)
+    O.b4d_ps_axis = P.EnumProperty(name="Axis", items=[
+        ("RANDOM", "Random", "Each particle about an axis of its own"),
+        ("TRAVEL", "Travel", "About the way the particle is going"),
+        ("CUSTOM", "Custom", "About the axis set below")], default="RANDOM", **rb)
+    O.b4d_ps_vector = P.FloatVectorProperty(name="Axis", size=3, default=(0.0, 0.0, 1.0),
+                                            description="The axis particles turn about (X, Y, Z)", **live)
     O.b4d_pc_mass = P.FloatProperty(name="Particle Mass", default=5.0, min=0.0, soft_max=1000.0,
                                     description="Each particle's mass in grams: how hard it pushes what it hits", **live)
     O.b4d_pe_spread = P.FloatProperty(name="Spread", default=0.0, min=0.0, max=math.pi, subtype="ANGLE",
@@ -288,7 +313,9 @@ PROPS = ("b4d_pe_group", "b4d_pe_mode", "b4d_pe_rate", "b4d_pe_per", "b4d_pf_fri
          "b4d_pf_scale", "b4d_pf_frequency", "b4d_pm_mode", "b4d_pm_max_speed", "b4d_pm_strength",
          "b4d_pm_into_color", "b4d_pm_into_lum", "b4d_pm_lum", "b4d_pm_target", "b4d_pm_lower", "b4d_pm_upper",
          "b4d_pe_mdir", "b4d_pe_object", "b4d_pe_source", "b4d_pe_restrict", "b4d_pe_map", "b4d_pe_spline", "b4d_pe_ssource",
-         "b4d_pe_sdist", "b4d_pe_sinterval", "b4d_pe_thick", "b4d_pe_thick_var", "b4d_pe_sdir", "b4d_pc_mode", "b4d_pc_bounce", "b4d_pc_friction", "b4d_pc_push", "b4d_pc_mass")
+         "b4d_pe_sdist", "b4d_pe_sinterval", "b4d_pe_thick", "b4d_pe_thick_var", "b4d_pe_sdir", "b4d_pc_mode", "b4d_pc_bounce", "b4d_pc_friction", "b4d_pc_push", "b4d_pc_mass",
+         "b4d_pk_area", "b4d_pk_radius", "b4d_pk_size", "b4d_pk_chance", "b4d_ps_time", "b4d_ps_var", "b4d_ps_friction",
+         "b4d_ps_axis", "b4d_ps_vector")
 
 
 # --- the stages of a group -----------------------------------------------------------------------------------------
@@ -359,6 +386,10 @@ def _signature(group, stages):
         elif k == "pt_collide":
             extra = f"{o.b4d_pc_mode}:{o.b4d_pc_push}:" + ",".join(
                 f"{c.name}{'+' if pn.pushable(c) else ''}" for c in pn.colliders(group.users_scene[0] if group.users_scene else bpy.context.scene))
+        elif k == "pt_kill":
+            extra = o.b4d_pk_area
+        elif k == "pt_spin":
+            extra = o.b4d_ps_axis
         elif k == "pt_colormapper":
             extra = f"{o.b4d_pm_mode}:{o.b4d_pm_into_color}:{o.b4d_pm_into_lum}"
         elif k == "pt_datamapper":
@@ -781,6 +812,30 @@ def page_collide(col, ob):
         _wrapped(c, "Nothing to hit yet: give an object a Collider Body tag (Simulation tags)")
 
 
+def page_kill(col, ob):
+    c = col.column()
+    c.prop(ob, "b4d_pk_area")
+    if ob.b4d_pk_area == "SPHERE":
+        c.prop(ob, "b4d_pk_radius")
+    elif ob.b4d_pk_area == "BOX":
+        s = c.column(align=True)
+        for i, a in enumerate("XYZ"):
+            s.prop(ob, "b4d_pk_size", index=i, text=f"Size . {a}")
+    c.prop(ob, "b4d_pk_chance")
+
+
+def page_spin(col, ob):
+    c = col.column()
+    r = c.column(align=True); r.prop(ob, "b4d_ps_time"); r.prop(ob, "b4d_ps_var")
+    c.prop(ob, "b4d_ps_friction")
+    _seg(c, ob, "b4d_ps_axis", "Axis")
+    if ob.b4d_ps_axis == "CUSTOM":
+        s = c.column(align=True)
+        for i, a in enumerate("XYZ"):
+            s.prop(ob, "b4d_ps_vector", index=i, text=f"Axis . {a}")
+    _wrapped(c, "Turns each particle's rotation: clones and objects placed on the particles show it")
+
+
 def _scope_hint(col, ob):
     owner = _owner_group(ob)
     _wrapped(col, f"Acts on {owner.name} only" if owner else "Acts on every Particle Group (put it under one to limit it)")
@@ -836,8 +891,33 @@ def emitter_lines(ob):
     return out
 
 
+def kill_lines(ob):
+    """Line pairs for the Kill object's ball or box."""
+    m, cm = ob.matrix_world, 0.01
+    if ob.b4d_pk_area == "SPHERE":
+        r, out = ob.b4d_pk_radius * cm, []
+        for plane in ("XZ", "XY", "YZ"):
+            pts = []
+            for i in range(49):
+                a = 2 * math.pi * i / 48
+                c, s = math.cos(a) * r, math.sin(a) * r
+                pts.append(m @ Vector({"XZ": (c, 0, s), "XY": (c, s, 0), "YZ": (0, c, s)}[plane]))
+            out += [(pts[i], pts[i + 1]) for i in range(48)]
+        return out
+    if ob.b4d_pk_area == "BOX":
+        hx, hy, hz = ob.b4d_pk_size[0] * cm / 2, ob.b4d_pk_size[2] * cm / 2, ob.b4d_pk_size[1] * cm / 2
+        c = [Vector((x, y, z)) for x in (-hx, hx) for y in (-hy, hy) for z in (-hz, hz)]
+        e = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)]
+        return [(m @ c[a], m @ c[b]) for a, b in e]
+    return []
+
+
+def _lines(o):
+    return emitter_lines(o) if kind(o) == EMITTER else kill_lines(o)
+
+
 def outlines(context):
-    return [(o, emitter_lines(o)) for o in context.view_layer.objects if kind(o) == EMITTER and o.visible_get()]
+    return [(o, _lines(o)) for o in context.view_layer.objects if kind(o) in (EMITTER, "pt_kill") and o.visible_get()]
 
 
 _handle = None
@@ -848,7 +928,7 @@ LINE_SEL = (1.0, 0.6, 0.1, 1.0)
 def _draw():
     ctx = bpy.context
     try:
-        objs = [o for o in ctx.view_layer.objects if kind(o) == EMITTER and o.visible_get()]
+        objs = [o for o in ctx.view_layer.objects if kind(o) in (EMITTER, "pt_kill") and o.visible_get()]
     except Exception:
         return
     if not objs:
@@ -860,7 +940,9 @@ def _draw():
         sel = o.select_get()
         sh.uniform_float("color", LINE_SEL if sel else LINE)
         sh.uniform_float("lineWidth", 1.5 if sel else 1.0)
-        coords = [p for pair in emitter_lines(o) for p in pair]
+        coords = [p for pair in _lines(o) for p in pair]
+        if not coords:
+            continue
         batch_for_shader(sh, "LINES", {"pos": coords}).draw(sh)
     gpu.state.blend_set("NONE")
 
@@ -881,6 +963,8 @@ def register():
                                 {"EMISSION": page_emission, "PROPERTIES": page_properties}),
              "pt_splineemitter": ([("EMISSION", "Emission"), ("PROPERTIES", "Properties")],
                                   {"EMISSION": page_emission, "PROPERTIES": page_properties}),
+             "pt_kill": ([("KILL", "Kill")], {"KILL": _with_scope(page_kill)}),
+             "pt_spin": ([("SPIN", "Spin")], {"SPIN": _with_scope(page_spin)}),
              "pt_collide": ([("COLLIDE", "Collide")], {"COLLIDE": _with_scope(page_collide)}),
              "pt_group": ([("GROUP", "Group"), ("RENDER", "Render")], {"GROUP": page_group, "RENDER": page_render}),
              "pt_gravity": ([("FORCE", "Force")], {"FORCE": _with_scope(page_gravity)}),

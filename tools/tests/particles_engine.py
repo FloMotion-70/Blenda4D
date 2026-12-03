@@ -49,7 +49,8 @@ class Snap:
             for a in pc.attributes:
                 field = "vector" if a.data_type == "FLOAT_VECTOR" else "color" if a.data_type == "FLOAT_COLOR" else "value"
                 try:
-                    self.data[a.name] = [tuple(getattr(d, field)) if field != "value" else d.value for d in a.data]
+                    self.data[a.name] = [tuple(getattr(d, field)) if field != "value" or a.data_type in ("QUATERNION", "FLOAT4X4")
+                                         else d.value for d in a.data]          # (copied: the geometry is freed)
                 except AttributeError:
                     pass
 
@@ -418,6 +419,86 @@ def test_spline_emitter(grp):
     particles.sync(sc)
 
 
+def test_kill_spin(em, grp):
+    """Kill removes particles everywhere, by a chance per second, or inside its ball or box; Spin turns their
+    rotation a full turn every Time seconds, slowed by Friction, about a set axis, their travel or a random one."""
+    import math
+    from mathutils import Vector
+    sc = bpy.context.scene
+    saved = {k: getattr(em, k) for k in ("b4d_pe_shape", "b4d_pe_rate", "b4d_pe_per", "b4d_pe_life", "b4d_pe_speed", "b4d_pe_spread", "b4d_pe_direction")}
+    hidden = [o for k, o in particles.stages_of(grp, sc) if o != em and not o.hide_viewport]
+    for o in hidden:
+        o.hide_viewport = True
+    em.b4d_pe_shape, em.b4d_pe_rate, em.b4d_pe_per, em.b4d_pe_life = "POINT", 300.0, "SECOND", 0.0
+    em.b4d_pe_speed, em.b4d_pe_spread, em.b4d_pe_direction = 100.0, 0.0, "AXIS"
+    k = next(o for o in make("pt_kill") if o.get("b4d_type") == "pt_kill")
+    check(particles.stages_of(grp, sc)[-1] == ("pt_kill", k), "Kill acts on the group, after the emitter")
+    particles.sync(sc)
+    play_to(20)
+    check(cloud(grp).n == 0, "Kill Everywhere at 100%: none survive")
+    k.b4d_pk_chance = 50.0
+    play_to(60)
+    n = cloud(grp).n
+    check(250 <= n <= 400, f"Chance 50% a second: about 325 of 600 left after 2 seconds ({n})")
+    eloc = em.matrix_world.translation.copy()
+    axis = (em.matrix_world.to_3x3() @ Vector((0, 1, 0))).normalized()
+    centre = eloc + axis * 1.0
+    k.location = centre
+    k.b4d_pk_chance, k.b4d_pk_area, k.b4d_pk_radius = 100.0, "SPHERE", 30.0
+    particles.sync(sc)
+    play_to(75)
+    pos = [Vector(p) for p in attr(cloud(grp), "position") or []]
+    check(pos and all((p - centre).length > 0.26 for p in pos), f"Sphere: none inside the ball ({len(pos)} outside it)")
+    check(all((p - eloc).dot(axis) < 0.74 for p in pos), "and every one that flew into it died there")
+    k.b4d_pk_area, k.b4d_pk_size = "BOX", (60.0, 60.0, 60.0)
+    particles.sync(sc)
+    play_to(75)
+    pos = [Vector(p) for p in attr(cloud(grp), "position") or []]
+    check(pos and all((p - eloc).dot(axis) < 0.74 for p in pos), f"Box: every one that flew into it died there ({len(pos)})")
+    bpy.data.objects.remove(k)
+
+    sp = next(o for o in make("pt_spin") if o.get("b4d_type") == "pt_spin")
+    sp.b4d_ps_time, sp.b4d_ps_axis, sp.b4d_ps_vector = 1.0, "CUSTOM", (0.0, 0.0, 1.0)
+    particles.sync(sc)
+    play_to(12)
+    pc = cloud(grp)
+    rot, age = attr(pc, "rotation"), attr(pc, "age")
+
+    def turned(q):
+        return 2 * math.acos(max(-1.0, min(1.0, abs(q[0]))))
+    ok = rot and all(abs(turned(q) - min((2 * math.pi * a) % (2 * math.pi), 2 * math.pi - (2 * math.pi * a) % (2 * math.pi))) < 0.02
+                     for q, a in zip(rot, age))
+    check(bool(ok), f"Spin Time 1 s: each particle has turned 360 degrees per second of its age ({len(rot or [])})")
+    check(all(abs(q[1]) < 1e-4 and abs(q[3]) < 1e-4 for q in rot), "about the shown Z axis (Blender Y)")
+    sp.b4d_ps_friction = 50.0
+    play_to(12)
+    pc = cloud(grp)
+    rot, age = attr(pc, "rotation"), attr(pc, "age")
+    oldest = max(range(len(age)), key=lambda i: age[i])
+    dt = 1 / 30
+    want = sum(2 * math.pi * 0.5 ** (i * dt) * dt for i in range(round(age[oldest] / dt)))
+    check(abs(turned(rot[oldest]) - want) < 0.05, f"Friction 50%: slower as they age ({turned(rot[oldest]):.2f} rad, expected {want:.2f})")
+    sp.b4d_ps_friction, sp.b4d_ps_axis = 0.0, "TRAVEL"
+    particles.sync(sc)
+    play_to(6)
+    pc = cloud(grp)
+    rot, vel = attr(pc, "rotation"), attr(pc, "velocity")
+    al = [abs(Vector(q[1:]).normalized().dot(Vector(v).normalized())) for q, v in zip(rot, vel) if Vector(q[1:]).length > 1e-4]
+    check(al and min(al) > 0.99, "Travel: about the way they are going")
+    sp.b4d_ps_axis = "RANDOM"
+    particles.sync(sc)
+    play_to(6)
+    rot = attr(cloud(grp), "rotation")
+    axes = {tuple(round(c, 2) for c in Vector(q[1:]).normalized()) for q in rot if Vector(q[1:]).length > 1e-4}
+    check(len(axes) > len(rot) * 0.8, f"Random: each about an axis of its own ({len(axes)} axes)")
+    bpy.data.objects.remove(sp)
+    for key, v in saved.items():
+        setattr(em, key, v)
+    for o in hidden:
+        o.hide_viewport = False
+    particles.sync(sc)
+
+
 def test_collide(em, grp):
     """Collide: particles fired at a floor with a Collider Body tag stop at it and bounce; Kill removes them."""
     sc = bpy.context.scene
@@ -521,6 +602,7 @@ def main():
     test_mesh_emitter(grp)
     test_mesh_restriction(grp)
     test_spline_emitter(grp)
+    test_kill_spin(em, grp)
     test_collide(em, grp)
     test_push(em, grp)
     timing(em, grp, 100_000, "100k")

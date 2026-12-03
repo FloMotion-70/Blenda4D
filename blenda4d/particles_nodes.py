@@ -401,6 +401,10 @@ def emit(b, geo, next_id, e, dt):
     new = b.store(new, "radius", "FLOAT", rad)
     if "birth_radius" in b.needs:
         new = b.store(new, "birth_radius", "FLOAT", rad)
+    if "rotation" in b.needs:                    # born unturned (a missing rotation reads as zero, which never turns)
+        st = b.new("GeometryNodeStoreNamedAttribute", data_type="QUATERNION", domain="POINT")
+        b.l.new(new, st.inputs["Geometry"]); st.inputs["Name"].default_value = "rotation"
+        new = st.outputs["Geometry"]
     new = b.store(new, "lifetime", "FLOAT", life)
     new = b.store(new, "age", "FLOAT", 0.0)
     new = b.store(new, "id", "INT", ident)
@@ -663,7 +667,65 @@ def friction(b, geo, f, dt):
     return b.store(geo, "velocity", "FLOAT_VECTOR", v)
 
 
-STAGES = {"pt_emitter": None, "pt_gravity": gravity, "pt_turbulence": turbulence, "pt_friction": friction,
+def _frame_seed(b, salt):
+    frame = b.new("GeometryNodeInputSceneTime").outputs["Frame"]
+    return b.math("ADD", b.math("MULTIPLY", frame, 7919.0), float(salt))
+
+
+def kill(b, geo, k, dt):
+    """Removes particles: inside its area (everywhere, a ball or a box around the Kill object), each with Chance %
+    per second (100: at once)."""
+    pos = b.new("GeometryNodeInputPosition").outputs[0]
+    inside = None
+    if k.b4d_pk_area != "EVERYWHERE":
+        inv = b.new("FunctionNodeInvertMatrix")
+        b.put(inv.inputs["Matrix"], b.object_info(k).outputs["Transform"])
+        tp = b.new("FunctionNodeTransformPoint")
+        b.put(tp.inputs["Vector"], pos); b.put(tp.inputs["Transform"], inv.outputs["Matrix"])
+        local = tp.outputs[0]
+        if k.b4d_pk_area == "SPHERE":
+            inside = b.math("LESS_THAN", b.vmath("LENGTH", local), b.driven(k, "b4d_pk_radius", "var * 0.01"))
+        else:
+            sep = b.new("ShaderNodeSeparateXYZ"); b.put(sep.inputs[0], local)
+            inside = 1.0
+            for axis, i in ((0, 0), (2, 1), (1, 2)):              # Blender X, Z, Y = shown X, Y, Z
+                half = b.driven(k, f"b4d_pk_size[{i}]", "var * 0.005")
+                inside = b.math("MULTIPLY", inside, b.math("LESS_THAN", b.math("ABSOLUTE", sep.outputs[axis]), half))
+    p = b.driven(k, "b4d_pk_chance", "min(max(var / 100, 0), 1)")
+    step = b.math("SUBTRACT", 1.0, b.math("POWER", b.math("SUBTRACT", 1.0, p), dt))     # the chance in this step
+    hit = b.math("LESS_THAN", b.rand(b.attr("id", "INT"), _frame_seed(b, 0.0), 91), b.math("MAXIMUM", step, b.math("GREATER_THAN", p, 0.9999)))
+    dead = hit if inside is None else b.math("MULTIPLY", hit, inside)
+    dg = b.new("GeometryNodeDeleteGeometry", domain="POINT")
+    b.l.new(geo, dg.inputs["Geometry"]); b.put(dg.inputs["Selection"], dead)
+    return dg.outputs[0]
+
+
+def spin(b, geo, s, dt):
+    """Turns the particles (their "rotation", which clones and instances follow): a turn every Time seconds, spread
+    by Variation, slowed by Friction % per second of their age, about a random axis, their direction of travel or
+    a set axis."""
+    ident = b.attr("id", "INT")
+    sec = b.math("MAXIMUM", b.driven(s, "b4d_ps_time"), 0.01)
+    var = b.driven(s, "b4d_ps_var", "var / 100")
+    rate = b.math("DIVIDE", 2 * math.pi, sec)
+    rate = b.math("MULTIPLY", rate, b.math("MAXIMUM", b.math("MULTIPLY_ADD", b.math("SUBTRACT", b.rand(ident, 0.0, 95), 0.5), var, 1.0), 0.0))
+    keep = b.math("POWER", b.driven(s, "b4d_ps_friction", "max(1 - var / 100, 0)"), b.attr("age", "FLOAT"))
+    angle = b.math("MULTIPLY", b.math("MULTIPLY", rate, keep), dt)
+    mode = s.b4d_ps_axis
+    if mode == "RANDOM":
+        axis = _unit(b, b.rand(ident, 0.0, 96), b.rand(ident, 0.0, 97))
+    elif mode == "TRAVEL":
+        axis = b.vmath("NORMALIZE", b.vmath("ADD", b.attr("velocity", "FLOAT_VECTOR"), b.xyz(0.0, 0.0, 1e-6)))
+    else:                                                       # shown X, Y, Z = Blender X, Z, Y
+        axis = b.vmath("NORMALIZE", b.xyz(b.driven(s, "b4d_ps_vector[0]"), b.driven(s, "b4d_ps_vector[2]"), b.driven(s, "b4d_ps_vector[1]")))
+    aa = b.new("FunctionNodeAxisAngleToRotation")
+    b.put(aa.inputs["Axis"], axis); b.put(aa.inputs["Angle"], angle)
+    rr = b.new("FunctionNodeRotateRotation", rotation_space="GLOBAL")
+    b.put(rr.inputs["Rotation"], b.attr("rotation", "QUATERNION")); b.put(rr.inputs["Rotate By"], aa.outputs[0])
+    return b.store(geo, "rotation", "QUATERNION", rr.outputs[0])
+
+
+STAGES = {"pt_emitter": None, "pt_kill": kill, "pt_spin": spin, "pt_gravity": gravity, "pt_turbulence": turbulence, "pt_friction": friction,
           "pt_colormapper": color_mapper, "pt_datamapper": data_mapper, "pt_collide": collide}
 
 
@@ -675,6 +737,8 @@ def needs(stages):
             out.add({"RADIUS": "birth_radius", "LUMINANCE": "luminance", "OPACITY": "transparency"}.get(o.b4d_pm_target, ""))
         elif k == "pt_colormapper" and o.b4d_pm_into_lum:
             out.add("luminance")
+        elif k == "pt_spin":
+            out.add("rotation")
     out.discard("")
     return out
 
