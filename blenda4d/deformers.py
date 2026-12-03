@@ -308,7 +308,7 @@ def sync(scene):
         for d in own[len(have):]:
             ours.append((_add(mesh, d), d))
         for m, d in ours:
-            on = bool(d.get("_b4d_enabled", True))
+            on = bool(d.get("_b4d_enabled", True)) and not mesh.get("_b4d_lay_def")   # its layer's Deformers
             _set(m, "show_viewport", on)
             _set(m, "show_render", on)
             if m.type == "LATTICE":

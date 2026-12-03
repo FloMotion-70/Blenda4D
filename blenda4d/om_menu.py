@@ -439,6 +439,12 @@ class BLENDA4D_MT_om_context(bpy.types.Menu):
         lay.operator("blenda4d.new_default_material", icon=icon("ADD"))
         lay.menu(BLENDA4D_MT_om_materials.bl_idname)
         lay.separator()
+        if hasattr(bpy.types.Scene, "b4d_layers"):        # layers (layers_ui.py)
+            context.window_manager.b4d_layer_for = ""
+            lay.menu("BLENDA4D_MT_layer_pick", text="Add to Layer", icon=icon("RENDERLAYERS"))
+            lay.operator("blenda4d.layer_add_new", text="Add to New Layer", icon=icon("ADD"))
+            lay.operator("blenda4d.layer_remove_from", text="Remove from Layer", icon=icon("X"))
+            lay.separator()
         lay.operator("blenda4d.object_info", text="Object Information", icon=icon("INFO")).scene = False
         lay.operator("blenda4d.object_info", text="Scene Information", icon=icon("SCENE_DATA")).scene = True
 

@@ -126,6 +126,17 @@ class BLENDA4D_OT_om_select(bpy.types.Operator):
             if 0 <= i < len(rows):
                 sx, u = status_x(context, context.region, rows), _unit(context.region)
                 ob = rows[i][0]
+                if layer_cells(context) and sx - u <= x < sx - 2:     # the layer chip: pick its layer
+                    if not ob.select_get():
+                        for o in context.view_layer.objects:
+                            o.select_set(False)
+                        try:
+                            ob.select_set(True)
+                        except RuntimeError:
+                            pass
+                    context.window_manager.b4d_layer_for = ob.name
+                    bpy.ops.wm.call_menu(name="BLENDA4D_MT_layer_pick")
+                    return {"FINISHED"}
                 if sx - 2 <= x < sx + u:                  # the dots: upper the viewport, lower the render
                     b, t = _row_y(context.region, i)
                     y = event.mouse_y - context.region.y
@@ -157,6 +168,9 @@ class BLENDA4D_OT_om_select(bpy.types.Operator):
     def execute(self, context):
         ob = bpy.data.objects.get(self.name)
         if ob is None:
+            return {"CANCELLED"}
+        L = _layers()
+        if L is not None and L.locked(ob, context.scene):  # on a locked layer: it cannot be selected
             return {"CANCELLED"}
         context.window_manager.b4d_am_subject = ""         # a click on the object shows the object again, not its tag
         context.window_manager.b4d_tag_sel = ""
@@ -318,8 +332,15 @@ def visible_rows(context):
             return True
         return any(matches(c) for c in kids.get(ob, ()))
 
+    L = _layers()
+    listed = (lambda o: L.listed(o, context.scene)) if L is not None and len(L.items(context.scene)) else (lambda o: True)
+
     def walk(ob, depth):
         if needle and not matches(ob):
+            return
+        if not listed(ob):                                # its layer keeps it out of the managers: what is under it
+            for c in kids.get(ob, ()):                    # stays, in its place (children keep their own layers)
+                walk(c, depth)
             return
         out.append((ob, depth))
         if not ob.b4d_om_closed:
@@ -456,9 +477,34 @@ def toggle_tag(context, ob, slot):
     set_tags(context, tags)
 
 
-def status_x(context, region, rows=None):
-    """Where the first status cell (the dots) starts, in region pixels: the divider plus the panel's own inset."""
+def _layers():
+    """The layers module while Blenda mode has it registered, else None."""
+    if not hasattr(bpy.types.Scene, "b4d_layers"):
+        return None
+    from . import layers
+    return layers
+
+
+def layer_cells(context):
+    """1 while the scene has layers: the Object Manager then shows the layer chip column before the dots. A scene
+    without layers keeps the rows exactly as before."""
+    L = _layers()
+    return 1 if L is not None and len(L.items(context.scene)) else 0
+
+
+def layer_x(context, region, rows=None):
+    """Where the layer chip cell starts, in region pixels: the divider plus the panel's own inset."""
     return divider_x(context, region, rows) + 8 * context.preferences.system.ui_scale * _zoom(region)
+
+
+def status_x(context, region, rows=None):
+    """Where the dots start, in region pixels: after the layer chip cell when there is one."""
+    return layer_x(context, region, rows) + layer_cells(context) * _unit(region)
+
+
+def switched_on(ob):
+    """The object's check, and its layer's Generators switch for a generator (layers.py)."""
+    return bool(ob.get("_b4d_enabled", True)) and not ob.get("_b4d_lay_gen")
 
 
 def tag_cell(context, region, rows, ob, k):
@@ -1133,7 +1179,7 @@ def divider_x(context, region, rows=None):
         blf.size(0, size)
         x = max((_name_x(context, region, d)[1] + blf.dimensions(0, ob.name)[0] for ob, d in rows), default=4 * u) + 0.8 * u
     tags = max((len(_tags(ob)) + (ob.type == "CAMERA") for ob, _d in rows), default=0)
-    return max(3.0 * u, min(x, region.width - (2.6 + tags) * u))
+    return max(3.0 * u, min(x, region.width - (2.6 + tags + layer_cells(context)) * u))
 
 
 _press_alt = [False]
@@ -1265,6 +1311,8 @@ class BLENDA4D_PT_objects(roles.RolePanel, bpy.types.Panel):
         name.label(text="", **type_icon_kw(ob))          # the name is drawn in its colour by _draw_rows (C4D look)
         right = sp.row(align=True)
         right.alignment = "LEFT"                          # the status columns start at the divider (C4D)
+        if layer_cells(bpy.context):                      # the layer chip, painted by _draw_swatches
+            right.label(text="", icon="BLANK1")
         right.label(text="", icon="BLANK1")              # the dots (viewport over render) and the check are painted
         right.label(text="", icon="BLANK1")              # by _draw_status and clicked through om_select / om_paint:
                                                          # a button would take the mouse and stop a drag down the list
@@ -1401,6 +1449,10 @@ def page_basic(col, ob):
     col.prop(ob, "name", text="Name")
     col.prop(ob, "b4d_vis_editor", text="Visible in Editor")
     col.prop(ob, "b4d_vis_render", text="Visible in Renderer")
+    L = _layers()
+    if L is not None:
+        from . import layers_ui
+        layers_ui.layer_field(col, ob)
     col.separator()
     col.prop(ob, "color", text="Display Color")
     col.prop(ob, "show_in_front", text="X-Ray")
@@ -1671,6 +1723,9 @@ class BLENDA4D_PT_attributes(roles.RolePanel, bpy.types.Panel):
         manager_title(layout, "Attributes", right_tabs="b4d_right_tab")
         if wm.b4d_right_tab == "VARIATIONS":
             return draw_variations(layout, context)
+        if wm.b4d_right_tab == "LAYERS":
+            layout.separator(factor=0.2)                  # layers_ui draws the Layer Manager under the tab strip
+            return
         bar = layout.row(align=True)
         bar.label(text="", icon="COLLAPSEMENU")
         menus.menu_bar(bar, AM_MENUS, avail=menus.panel_width(1.0, _icon_px()))
@@ -1891,7 +1946,7 @@ def vis_state(ob, attr):
 
 def _hidden(ob, attr):
     s = vis_state(ob, attr)
-    if s == 2 or (not ob.get("_b4d_enabled", True) and _switch_kind(ob) is None):
+    if s == 2 or (not switched_on(ob) and _switch_kind(ob) is None):
         return True                                   # switched off: only lights, cameras, nulls are hidden for it
     if s == 1:
         return False
@@ -1907,7 +1962,8 @@ def apply_vis(ob, attr):
     for o in tree:
         if attr == "hide_render" and "b4d_consumed" in o:     # a generator's input stays out of renders
             continue
-        h = _hidden(o, attr)
+        L = _layers()
+        h = _hidden(o, attr) or (L is not None and L.hides(o, attr))
         if getattr(o, attr) != h:
             setattr(o, attr, h)
 
@@ -1963,7 +2019,7 @@ def _off_group():
 
 def apply_switch(ob):
     """The check's effect on the object itself (see _switch_kind)."""
-    on = bool(ob.get("_b4d_enabled", True))
+    on = switched_on(ob)
     if _switch_kind(ob) != "geometry":
         return
     m = ob.modifiers.get(OFF_MOD)
@@ -1991,7 +2047,7 @@ def _switch_refresh(*_args):
     Manager, drawn as nothing)."""
     try:
         for ob in bpy.data.objects:
-            if not ob.get("_b4d_enabled", True):
+            if not switched_on(ob):
                 apply_switch(ob)
                 for attr in _VIS_KEY:
                     apply_vis(ob, attr)
@@ -2146,7 +2202,8 @@ class BLENDA4D_OT_om_paint(bpy.types.Operator):
     bl_idname = "blenda4d.om_paint"
     bl_label = "Paint Visibility"
     bl_description = ("Drag down the dots or the checks to give every row you pass the same state as the first one "
-                      "(the first row steps on, as a click would); with Alt both dots are painted")
+                      "(the first row steps on, as a click would); with Alt both dots are painted. Drag down the layer "
+                      "chips to put every row you pass on the first row's layer")
     bl_options = {"UNDO"}
 
     @classmethod
@@ -2164,6 +2221,8 @@ class BLENDA4D_OT_om_paint(bpy.types.Operator):
         i = int(f // 1) if f >= 0 else -1
         if not 0 <= i < len(self.rows):
             return i, None
+        if layer_cells(bpy.context) and self.dx - u <= x < self.dx - 3:
+            return i, "LAYER"
         if self.dx - 3 <= x < self.dx + u:
             return i, "DOT_RENDER" if f % 1.0 >= 0.5 else "DOT_VIEW"
         if self.dx + u <= x < self.dx + 2 * u:
@@ -2183,9 +2242,11 @@ class BLENDA4D_OT_om_paint(bpy.types.Operator):
         if col is None:
             return {"PASS_THROUGH"}
         ob = self.rows[i][0]
-        self.col = col if col == "CHECK" else "DOT_VIEW" if col == "DOT_VIEW" else "DOT_RENDER"
-        self.both = (event.alt or _press_alt[0]) and col != "CHECK"
-        if col == "CHECK":
+        self.col = col if col in ("CHECK", "LAYER") else "DOT_VIEW" if col == "DOT_VIEW" else "DOT_RENDER"
+        self.both = (event.alt or _press_alt[0]) and col not in ("CHECK", "LAYER")
+        if col == "LAYER":                                # paint the first row's layer down the rows
+            self.value = ob.b4d_layer
+        elif col == "CHECK":
             self.value = not ob.b4d_enabled
         else:
             attr = "hide_render" if col == "DOT_RENDER" else "hide_viewport"
@@ -2199,7 +2260,10 @@ class BLENDA4D_OT_om_paint(bpy.types.Operator):
         if ob.name in self.done:
             return
         self.done.add(ob.name)
-        if self.col == "CHECK":
+        if self.col == "LAYER":
+            if ob.b4d_layer != self.value:
+                ob.b4d_layer = self.value
+        elif self.col == "CHECK":
             _enabling[0] = True                          # one row at a time here, not the whole selection
             try:
                 ob.b4d_enabled = self.value
@@ -2256,8 +2320,10 @@ def register():
                                             default=0.0, min=0.0, max=100.0, subtype="PERCENTAGE", precision=0,
                                             update=_om_zoom)
     W.b4d_am_tab = bpy.props.EnumProperty(description='The page of settings the Attribute Manager shows', items=_tab_items, name="Page")
-    W.b4d_right_tab = bpy.props.EnumProperty(description='Show the Attribute Manager or the Variations', items=[("ATTRIBUTES", "Attributes", "The selected object's, tag's or material's settings"),
-                                                ("VARIATIONS", "Variations", "Versions of the scene to switch between")])
+    W.b4d_right_tab = bpy.props.EnumProperty(description='Show the Attribute Manager, the Variations or the Layers', items=[("ATTRIBUTES", "Attributes", "The selected object's, tag's or material's settings"),
+                                                ("VARIATIONS", "Variations", "Versions of the scene to switch between"),
+                                                ("LAYERS", "Layers", "Layer Manager: groups of objects and materials "
+                                                 "to show, hide, lock or switch off together")])
     W.b4d_material = bpy.props.StringProperty(description='The material selected in the Material Manager', )
     W.b4d_am_subject = bpy.props.StringProperty(description='What the Attribute Manager shows besides the object: a tag or a material', )      # what the Attribute Manager shows besides the object (a tag)
     W.b4d_ab_tab = bpy.props.EnumProperty(description='Which kind of asset the Asset Browser lists', items=[(k, l, AB_TIPS.get(k, f"Show {l.lower()}")) for k, l in AB_TABS], default="ALL")
@@ -2418,12 +2484,20 @@ def _draw_swatches(context, region, rows):
     img = gpu.shader.from_builtin("IMAGE")
     gpu.state.blend_set("ALPHA")
     sx = status_x(context, region, rows)
+    L = _layers() if layer_cells(context) else None
     lines = []
     for i, (ob, _d) in enumerate(rows):
         b, t = _row_y(region, i)
         if t < 0 or b > region.height:
             continue
         cy = (b + t) / 2
+        lay = L.of(ob, context.scene) if L is not None else None
+        if lay is not None:                               # the layer chip: a small square in the layer's colour
+            w, h = 0.36 * u, 0.30 * u
+            cx = sx - 0.5 * u
+            flat.uniform_float("color", (*lay.color, 1.0))
+            batch_for_shader(flat, "TRI_FAN", {"pos": [(cx - w, cy - h), (cx + w, cy - h), (cx + w, cy + h),
+                                                        (cx - w, cy + h)]}).draw(flat)
         for attr, dy in (("hide_viewport", 0.17), ("hide_render", -0.17)):     # C4D's stacked visibility dots
             col = DOT_COLORS[vis_state(ob, attr)]
             _disc(flat, sx + 0.5 * u, cy + dy * u, 0.12 * u, col)

@@ -110,6 +110,9 @@ def materials(context):
     if wm.b4d_mm_search and wm.b4d_mm_filter:
         needle = wm.b4d_mm_filter.lower()
         out = [m for m in out if needle in m.name.lower()]
+    if hasattr(bpy.types.Scene, "b4d_layers") and len(context.scene.b4d_layers):    # a layer's Manager switch
+        from . import layers
+        out = [m for m in out if layers.listed(m, context.scene)]
     return out
 
 
@@ -961,6 +964,9 @@ class BLENDA4D_MT_mm_context(bpy.types.Menu):
         lay.separator()
         lay.operator("blenda4d.mm_to_assets", text="Add to Asset Browser", icon="ASSET_MANAGER")
         lay.separator()
+        if hasattr(bpy.types.Scene, "b4d_layers"):        # layers (layers_ui.py)
+            lay.menu("BLENDA4D_MT_material_layer", text="Add to Layer", icon="RENDERLAYERS")
+            lay.separator()
         lay.operator("blenda4d.mm_delete", text="Delete", icon="TRASH")
         lay.operator("blenda4d.mm_delete_unused", text="Delete Unused Materials", icon="TRASH")
         lay.operator("blenda4d.mm_delete_duplicates", text="Delete Duplicate Materials", icon="TRASH")

@@ -259,7 +259,7 @@ def rows_for(scene, uid):
                 setting = V.describe(k)[1]
                 data_kind = own_ref.split(":", 1)[0]
                 g = DATA_GROUP[data_kind] if own_ref != ref and data_kind in DATA_GROUP else group_of(path)
-                groups.setdefault(g, []).append((k, setting, V._value_text(x), src, own))
+                groups.setdefault(g, []).append((k, setting, V.value_text(path, x), src, own))
             ordered = [(g, groups[g]) for g in GROUP_ORDER if g in groups]
             if ordered:
                 data = getattr(idb, "data", None) if isinstance(idb, bpy.types.Object) else None

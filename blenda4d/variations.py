@@ -29,6 +29,7 @@ KINDS = {"OB": "objects", "LA": "lights", "CA": "cameras", "CU": "curves", "MA":
 WATCHED = ("OB", "LA", "CA", "CU", "MA", "WO", "CO", "SC")      # what Record Changes looks at
 OBJECT_PROPS = ("location", "rotation_euler", "scale", "hide_viewport", "hide_render", "visible_camera", "color")
 SCENE_PROPS = ("frame_start", "frame_end", "world")
+SCENE_PATHS = []               # [fn(scene) -> paths]: more of the scene's settings a variation can keep (layers.py)
 # the Attribute Manager's fields that show a Blender setting another way: a change is kept on the setting itself
 SHOWN_AS = {"b4d_pos": "location", "b4d_rot": "rotation_euler", "b4d_scale": "scale", "b4d_size": "scale"}
 SKIP = {"name", "name_full", "users", "use_fake_user", "use_extra_user", "is_evaluated", "original", "session_uid",
@@ -691,6 +692,8 @@ def paths_of(idb):
         out.extend(("hide_viewport", "hide_render", "hide_select"))
     elif isinstance(idb, bpy.types.Scene):
         out.extend(SCENE_PROPS)
+        for fn in SCENE_PATHS:
+            out.extend(fn(idb))
     else:
         _simple(idb, "", out, 1)
         _custom(idb, out)
@@ -1613,6 +1616,19 @@ def describe(key):
         except (ValueError, AttributeError, KeyError, TypeError, IndexError):
             pass
     return name, label, icon
+
+
+VALUE_TEXT = {}         # setting path -> fn(value) giving its text in the change list (layers: a layer's name, not its number)
+
+
+def value_text(path, v):
+    fn = VALUE_TEXT.get(path)
+    if fn is not None:
+        try:
+            return fn(v)
+        except Exception:
+            pass
+    return _value_text(v)
 
 
 def _value_text(v):

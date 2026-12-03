@@ -49,7 +49,7 @@ def kind(ob):
 
 
 def enabled(ob):
-    return bool(ob.get("_b4d_enabled", True))
+    return bool(ob.get("_b4d_enabled", True)) and not ob.get("_b4d_lay_gen")     # the check; its layer's Generators
 
 
 def gen_mod(ob):
