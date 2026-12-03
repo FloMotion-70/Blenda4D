@@ -200,6 +200,17 @@ OWN = {"world__environment": (
     '<path d="M1.6 10.6 A6.4 2.2 0 0 1 14.4 10.6" stroke-width="0.6" stroke-opacity="0.55"/>'
     '<path d="M8 4 C4.9 5.4 4.2 9 4.6 12.4 M8 4 C11.1 5.4 11.8 9 11.4 12.4" stroke-width="0.75" stroke-opacity="0.85"/>'
     '</g></svg>'),
+       # Cyc Wall: a studio backdrop, a floor that bends up into a wall (Blender's grid icon said nothing about it)
+       "mesh_grid__shapes": (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><defs><linearGradient id="g" x1="0" y1="1" x2="0.3" y2="0">'
+    '<stop offset="0" stop-color="{c}" stop-opacity="0.5"/><stop offset="1" stop-color="{c}" stop-opacity="0.08"/></linearGradient>'
+    '</defs><g fill="none" stroke="{c}" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M1.3 14.6 L4.1 10.9 Q5.6 8.9 5.6 6.4 V1.4 H14.7 V6.4 Q14.7 8.9 13.2 10.9 L10.4 14.6 Z" fill="url(#g)" stroke="none"/>'
+    '<path d="M1.3 14.6 L4.1 10.9 Q5.6 8.9 5.6 6.4 V1.4" stroke-width="1.15"/>'
+    '<path d="M10.4 14.6 L13.2 10.9 Q14.7 8.9 14.7 6.4 V1.4" stroke-width="1.15"/>'
+    '<path d="M1.3 14.6 H10.4 M5.6 1.4 H14.7" stroke-width="1.15"/>'
+    '<path d="M2.75 12.7 H11.85 M4.6 9.6 H13.7 M5.6 5.2 H14.7" stroke-width="0.6" stroke-opacity="0.6"/>'
+    '</g></svg>'),
        # Text: a capital T (Blender's text icon is a lower-case a)
        "outliner_ob_font__text": (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="{c}" d="M2 1.6 H14 V5.2 H12.9 '
