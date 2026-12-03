@@ -821,8 +821,34 @@ classes = (BLENDA4D_OT_view_nav, BLENDA4D_OT_set_mode, BLENDA4D_OT_shading, BLEN
            BLENDA4D_OT_create, *GROUP_MENUS, BLENDA4D_PT_doc_tabs, BLENDA4D_PT_view_tabs, BLENDA4D_PT_palette, BLENDA4D_PT_palette_more, BLENDA4D_OT_palette_more)
 
 
+# --- the two Select buttons (palette and tools column) light up together (GH #6) -------------------------------------
+_last_tool = {}
+
+
+def _tool_watch():
+    """A tool picked anywhere (a button, a key) redraws every bar at once, so both Select buttons show it; before,
+    the other bar only caught up once the mouse passed over it."""
+    try:
+        wm = bpy.context.window_manager
+        for w in wm.windows:
+            try:                                         # every mode's tool in this workspace: any change counts
+                now = "|".join(f"{t.mode}:{t.idname}" for t in w.workspace.tools)
+            except Exception:
+                now = ""
+            key = w.as_pointer()
+            if _last_tool.get(key) != now:
+                _last_tool[key] = now
+                for a in w.screen.areas:
+                    a.tag_redraw()
+    except Exception:
+        pass
+    return 0.15
+
+
 def register():
     icons.register()
+    if not bpy.app.timers.is_registered(_tool_watch):
+        bpy.app.timers.register(_tool_watch, first_interval=1.0, persistent=True)
     for c in classes:
         bpy.utils.register_class(c)
     kc = bpy.context.window_manager.keyconfigs.addon
@@ -840,6 +866,8 @@ def register():
 
 
 def unregister():
+    if bpy.app.timers.is_registered(_tool_watch):
+        bpy.app.timers.unregister(_tool_watch)
     while _nav_keymaps:
         km, kmi = _nav_keymaps.pop()
         try:
