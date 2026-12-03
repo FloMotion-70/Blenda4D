@@ -27,15 +27,20 @@ EMITTER = "pt_emitter"
 MESH_EMITTER = "pt_meshemitter"
 SPLINE_EMITTER = "pt_splineemitter"
 EMITTERS = (EMITTER, MESH_EMITTER, SPLINE_EMITTER)
-FORCES = ("pt_gravity", "pt_turbulence", "pt_friction")
+FORCES = ("pt_gravity", "pt_wind", "pt_turbulence", "pt_rotation", "pt_attractor", "pt_fieldforce", "pt_friction")
 MAPPERS = ("pt_colormapper", "pt_datamapper")
 MOD = "Blenda Particles"
-LABELS = {"pt_emitter": "Basic Emitter", "pt_meshemitter": "Mesh Emitter", "pt_splineemitter": "Spline Emitter", "pt_kill": "Kill", "pt_spin": "Spin", "pt_collide": "Collide", "pt_group": "Particle Group", "pt_gravity": "Gravity",
+LABELS = {"pt_emitter": "Basic Emitter", "pt_meshemitter": "Mesh Emitter", "pt_splineemitter": "Spline Emitter", "pt_kill": "Kill", "pt_spin": "Spin", "pt_wind": "Wind", "pt_rotation": "Rotation",
+          "pt_attractor": "Attractor", "pt_fieldforce": "Field Force", "pt_collide": "Collide", "pt_group": "Particle Group", "pt_gravity": "Gravity",
           "pt_turbulence": "Turbulence", "pt_friction": "Friction", "pt_colormapper": "Color Mapper",
           "pt_datamapper": "Data Mapper"}
 TIPS = {"pt_emitter": "Makes particles: where they are born, how fast and which way they go, how long they live",
         "pt_meshemitter": "Makes particles from an object: on its surface, at its points or inside it",
         "pt_splineemitter": "Makes particles from a spline: at its points or anywhere along it",
+        "pt_wind": "Blows particles along its Z axis: they take on the wind's speed",
+        "pt_rotation": "Swirls particles round its Y axis, like a whirlpool",
+        "pt_attractor": "Pulls particles towards its centre (or pushes them away)",
+        "pt_fieldforce": "Pushes particles along its Z axis wherever its fields reach, as hard as they say",
         "pt_kill": "Removes particles: everywhere or inside its ball or box, at once or by a chance each second",
         "pt_spin": "Turns particles as they fly, so the clones or objects that follow them tumble",
         "pt_collide": "Particles hit objects that have a Collider Body tag: they bounce off them or die there",
@@ -45,9 +50,11 @@ TIPS = {"pt_emitter": "Makes particles: where they are born, how fast and which 
         "pt_friction": "Slows particles down, as air does: it tames turbulence",
         "pt_colormapper": "Colours particles from a gradient, by their age or their speed; it can set their light too",
         "pt_datamapper": "Changes the particles' size, light, opacity or speed through a curve, by their age or their speed"}
-ICONS = {"pt_emitter": "PARTICLES", "pt_meshemitter": "MOD_PARTICLES", "pt_splineemitter": "PARTICLE_PATH", "pt_kill": "X", "pt_spin": "DRIVER_ROTATIONAL_DIFFERENCE", "pt_collide": "MOD_PHYSICS", "pt_group": "PARTICLE_POINT", "pt_gravity": "FORCE_FORCE",
+ICONS = {"pt_emitter": "PARTICLES", "pt_meshemitter": "MOD_PARTICLES", "pt_splineemitter": "PARTICLE_PATH", "pt_wind": "FORCE_WIND", "pt_rotation": "FORCE_VORTEX", "pt_attractor": "FORCE_MAGNETIC",
+         "pt_fieldforce": "FORCE_HARMONIC", "pt_kill": "X", "pt_spin": "DRIVER_ROTATIONAL_DIFFERENCE", "pt_collide": "MOD_PHYSICS", "pt_group": "PARTICLE_POINT", "pt_gravity": "FORCE_FORCE",
          "pt_turbulence": "FORCE_TURBULENCE", "pt_friction": "FORCE_DRAG", "pt_colormapper": "COLOR", "pt_datamapper": "FCURVE"}
-ORDER = ("pt_emitter", "pt_meshemitter", "pt_splineemitter", "pt_group", "pt_gravity", "pt_turbulence", "pt_friction", "pt_colormapper", "pt_datamapper", "pt_spin", "pt_kill", "pt_collide")
+ORDER = ("pt_emitter", "pt_meshemitter", "pt_splineemitter", "pt_group", "pt_gravity", "pt_wind", "pt_turbulence", "pt_rotation",
+         "pt_attractor", "pt_fieldforce", "pt_friction", "pt_colormapper", "pt_datamapper", "pt_spin", "pt_kill", "pt_collide")
 
 
 def kind(ob):
@@ -278,6 +285,11 @@ def _props():
     # forces
     O.b4d_pf_accel = P.FloatProperty(name="Acceleration", default=981.0, description="How hard it pulls, in cm per second per second", **live)
     O.b4d_pf_strength = P.FloatProperty(name="Strength", default=100.0, description="How hard it pushes, in cm per second per second", **live)
+    O.b4d_pf_wind = P.FloatProperty(name="Wind Speed", default=200.0, description="How fast the wind blows, in cm per second", **live)
+    O.b4d_pf_response = P.FloatProperty(name="Response", default=50.0, min=0.0, max=100.0, subtype="PERCENTAGE",
+                                        description="How quickly particles take on the wind's speed: the share of the difference each second", **live)
+    O.b4d_pf_limit = P.FloatProperty(name="Speed Limit", default=0.0, min=0.0,
+                                     description="The fastest it lets particles go, in cm per second (0: no limit)", **live)
     O.b4d_pf_scale = P.FloatProperty(name="Scale", default=100.0, min=0.01, description="The size of the swirls, in cm", **live)
     O.b4d_pf_frequency = P.FloatProperty(name="Frequency", default=1.0, min=0.0, description="How fast the swirls change over time", **live)
     O.b4d_pf_friction = P.FloatProperty(name="Friction", default=50.0, min=0.0, max=100.0, subtype="PERCENTAGE",
@@ -309,7 +321,7 @@ PROPS = ("b4d_pe_group", "b4d_pe_mode", "b4d_pe_rate", "b4d_pe_per", "b4d_pf_fri
          "b4d_pe_seed", "b4d_pe_shape", "b4d_pe_size", "b4d_pe_radius", "b4d_pe_life", "b4d_pe_life_var", "b4d_pe_speed",
          "b4d_pe_speed_var", "b4d_pe_direction", "b4d_pe_spread", "b4d_pe_pradius", "b4d_pe_pradius_var",
          "b4d_pe_color_mode", "b4d_pe_color", "b4d_pg_draw", "b4d_pg_dot", "b4d_pg_render", "b4d_pg_falloff", "b4d_pg_opacity", "b4d_pg_glow",
-         "b4d_pg_density", "b4d_pg_vol_size", "b4d_pg_vol_grow", "b4d_pg_voxel", "b4d_pg_noise", "b4d_pg_noise_scale", "b4d_pg_vol_view", "b4d_pf_accel", "b4d_pf_strength",
+         "b4d_pg_density", "b4d_pg_vol_size", "b4d_pg_vol_grow", "b4d_pg_voxel", "b4d_pg_noise", "b4d_pg_noise_scale", "b4d_pg_vol_view", "b4d_pf_accel", "b4d_pf_strength", "b4d_pf_wind", "b4d_pf_response", "b4d_pf_limit",
          "b4d_pf_scale", "b4d_pf_frequency", "b4d_pm_mode", "b4d_pm_max_speed", "b4d_pm_strength",
          "b4d_pm_into_color", "b4d_pm_into_lum", "b4d_pm_lum", "b4d_pm_target", "b4d_pm_lower", "b4d_pm_upper",
          "b4d_pe_mdir", "b4d_pe_object", "b4d_pe_source", "b4d_pe_restrict", "b4d_pe_map", "b4d_pe_spline", "b4d_pe_ssource",
@@ -388,6 +400,9 @@ def _signature(group, stages):
                 f"{c.name}{'+' if pn.pushable(c) else ''}" for c in pn.colliders(group.users_scene[0] if group.users_scene else bpy.context.scene))
         elif k == "pt_kill":
             extra = o.b4d_pk_area
+        if k in FORCES:
+            from . import moclone_fx
+            extra += "|" + ",".join(f"{f.obj.name}:{f.obj['b4d_type']}" for _i, f in moclone_fx.fields_of(o))
         elif k == "pt_spin":
             extra = o.b4d_ps_axis
         elif k == "pt_colormapper":
@@ -736,6 +751,31 @@ def page_gravity(col, ob):
     col.column().prop(ob, "b4d_pf_accel")
 
 
+def page_wind(col, ob):
+    c = col.column(); c.prop(ob, "b4d_pf_wind"); c.prop(ob, "b4d_pf_response")
+
+
+def page_rotation(col, ob):
+    col.column().prop(ob, "b4d_pf_strength")
+
+
+def page_attractor(col, ob):
+    c = col.column(); c.prop(ob, "b4d_pf_strength"); c.prop(ob, "b4d_pf_limit")
+    _wrapped(c, "A negative Strength pushes particles away")
+
+
+def page_fieldforce(col, ob):
+    col.column().prop(ob, "b4d_pf_strength")
+    if not len(ob.b4d_field_list):
+        _wrapped(col, "Add fields on the Fields tab: it pushes only where they reach")
+
+
+def page_force_fields(col, ob):
+    from . import moclone_fx_ui
+    moclone_fx_ui.page_fields(col, ob)
+    _wrapped(col, "Works only where its fields reach, as strongly as they say; with none, everywhere")
+
+
 def page_friction(col, ob):
     col.column().prop(ob, "b4d_pf_friction")
 
@@ -912,12 +952,42 @@ def kill_lines(ob):
     return []
 
 
+def force_lines(ob):
+    """Wind and Field Force: an arrow along their Z (shown); Rotation: a ring round its Y with a heading tick."""
+    m, k = ob.matrix_world, kind(ob)
+    if k in ("pt_wind", "pt_fieldforce"):
+        L = 0.6
+        tip = Vector((0, L, 0))
+        out = [(m @ Vector((0, 0, 0)), m @ tip)]
+        for s in (-1, 1):
+            out += [(m @ tip, m @ Vector((0.08 * s, L - 0.15, 0))), (m @ tip, m @ Vector((0, L - 0.15, 0.08 * s)))]
+        if k == "pt_wind":
+            for z in (-0.12, 0.12):
+                out.append((m @ Vector((0, 0.1, z)), m @ Vector((0, 0.45, z))))
+        return out
+    if k == "pt_rotation":
+        r, out, pts = 0.4, [], []
+        for i in range(41):
+            a = 2 * math.pi * i / 40
+            pts.append(m @ Vector((math.cos(a) * r, math.sin(a) * r, 0)))
+        out += [(pts[i], pts[i + 1]) for i in range(40)]
+        tip = m @ Vector((r, 0, 0))
+        out += [(tip, m @ Vector((r - 0.07, -0.09, 0))), (tip, m @ Vector((r + 0.07, -0.09, 0))),
+                (m @ Vector((0, 0, -0.3)), m @ Vector((0, 0, 0.3)))]
+        return out
+    return []
+
+
 def _lines(o):
-    return emitter_lines(o) if kind(o) == EMITTER else kill_lines(o)
+    k = kind(o)
+    return emitter_lines(o) if k == EMITTER else kill_lines(o) if k == "pt_kill" else force_lines(o)
+
+
+DRAWN = (EMITTER, "pt_kill", "pt_wind", "pt_fieldforce", "pt_rotation")
 
 
 def outlines(context):
-    return [(o, _lines(o)) for o in context.view_layer.objects if kind(o) in (EMITTER, "pt_kill") and o.visible_get()]
+    return [(o, _lines(o)) for o in context.view_layer.objects if kind(o) in DRAWN and o.visible_get()]
 
 
 _handle = None
@@ -928,7 +998,7 @@ LINE_SEL = (1.0, 0.6, 0.1, 1.0)
 def _draw():
     ctx = bpy.context
     try:
-        objs = [o for o in ctx.view_layer.objects if kind(o) in (EMITTER, "pt_kill") and o.visible_get()]
+        objs = [o for o in ctx.view_layer.objects if kind(o) in DRAWN and o.visible_get()]
     except Exception:
         return
     if not objs:
@@ -952,6 +1022,10 @@ def _draw():
 classes = (BLENDA4D_OT_pt_fold, BLENDA4D_OT_pt_create_group)
 
 
+def _force(page):
+    return ([("FORCE", "Force"), ("FIELDS", "Fields")], {"FORCE": _with_scope(page), "FIELDS": page_force_fields})
+
+
 def register():
     global _handle
     for c in classes:
@@ -967,9 +1041,9 @@ def register():
              "pt_spin": ([("SPIN", "Spin")], {"SPIN": _with_scope(page_spin)}),
              "pt_collide": ([("COLLIDE", "Collide")], {"COLLIDE": _with_scope(page_collide)}),
              "pt_group": ([("GROUP", "Group"), ("RENDER", "Render")], {"GROUP": page_group, "RENDER": page_render}),
-             "pt_gravity": ([("FORCE", "Force")], {"FORCE": _with_scope(page_gravity)}),
-             "pt_turbulence": ([("FORCE", "Force")], {"FORCE": _with_scope(page_turbulence)}),
-             "pt_friction": ([("FORCE", "Force")], {"FORCE": _with_scope(page_friction)}),
+             "pt_gravity": _force(page_gravity), "pt_wind": _force(page_wind), "pt_turbulence": _force(page_turbulence),
+             "pt_rotation": _force(page_rotation), "pt_attractor": _force(page_attractor),
+             "pt_fieldforce": _force(page_fieldforce), "pt_friction": _force(page_friction),
              "pt_colormapper": ([("MAPPER", "Mapper")], {"MAPPER": _with_scope(page_colormapper)}),
              "pt_datamapper": ([("MAPPER", "Mapper")], {"MAPPER": _with_scope(page_datamapper)})}
     from . import bars

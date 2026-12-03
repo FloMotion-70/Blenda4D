@@ -499,6 +499,93 @@ def test_kill_spin(em, grp):
     particles.sync(sc)
 
 
+def test_forces(em, grp):
+    """Wind brings particles to its speed by Response; Rotation swirls them round its axis; Attractor pulls them in
+    under its Speed Limit; Field Force pushes only where its fields reach (a field made with it selected joins its
+    list, through the real create path)."""
+    import math
+    from mathutils import Vector
+    from blenda4d import moclone_fx_ui
+    try:
+        moclone_fx_ui.register()
+    except Exception as ex:          # (already registered)
+        print("note: fields register:", ex)
+    sc = bpy.context.scene
+    saved = {k: getattr(em, k) for k in ("b4d_pe_shape", "b4d_pe_rate", "b4d_pe_per", "b4d_pe_life", "b4d_pe_speed", "b4d_pe_spread", "b4d_pe_direction")}
+    hidden = [o for k, o in particles.stages_of(grp, sc) if o != em and not o.hide_viewport]
+    for o in hidden:
+        o.hide_viewport = True
+    em.b4d_pe_shape, em.b4d_pe_rate, em.b4d_pe_per, em.b4d_pe_life, em.b4d_pe_speed = "POINT", 300.0, "SECOND", 0.0, 0.0
+    eloc = em.matrix_world.translation.copy()
+
+    def snap():
+        pc = cloud(grp)
+        return [Vector(p) for p in attr(pc, "position")], [Vector(v) for v in attr(pc, "velocity")], attr(pc, "age")
+
+    def one(k):
+        for o in bpy.context.view_layer.objects:
+            o.select_set(False)
+        o = next(o for o in make(k) if o.get("b4d_type") == k)
+        o.location = eloc
+        return o
+    w = one("pt_wind")
+    particles.sync(sc)
+    play_to(60)
+    pos, vel, age = snap()
+    i = max(range(len(age)), key=lambda j: age[j])
+    want = 2.0 * (1 - 0.5 ** age[i])
+    check(abs(vel[i].y - want) < 0.05 * want and abs(vel[i].x) + abs(vel[i].z) < 1e-3,
+          f"Wind 200 cm/s, Response 50%: after {age[i]:.2f} s a particle goes {vel[i].y * 100:.0f} cm/s along its Z (expected {want * 100:.0f})")
+    bpy.data.objects.remove(w)
+
+    r = one("pt_rotation")
+    r.location = eloc + Vector((1.0, 0, 0))
+    particles.sync(sc)
+    play_to(10)
+    pos, vel, age = snap()
+    c = r.location
+    al = [v.normalized().dot(Vector((0, 0, 1)).cross(p - c).normalized()) for p, v in zip(pos, vel) if v.length > 1e-6]
+    check(al and min(al) > 0.99, "Rotation: they swirl round its Y axis, counter-clockwise from above")
+    bpy.data.objects.remove(r)
+
+    a = one("pt_attractor")
+    a.location = eloc + Vector((0, 0, 1.0))
+    a.b4d_pf_limit = 20.0
+    particles.sync(sc)
+    play_to(45)
+    pos, vel, age = snap()
+    check(max(v.length for v in vel) <= 0.2001, f"Attractor Speed Limit 20 cm/s: none faster ({max(v.length for v in vel) * 100:.1f})")
+    check(all(v.dot(a.location - p) > 0 for p, v in zip(pos, vel) if v.length > 1e-6), "and they head for its centre")
+    bpy.data.objects.remove(a)
+
+    ff = one("pt_fieldforce")
+    ff.select_set(True)
+    bpy.context.view_layer.objects.active = ff
+    particles.sync(sc)
+    play_to(15)
+    pos, vel, age = snap()
+    check(all(v.y > 0.01 for v, g in zip(vel, age) if g > 0.1), "Field Force with no fields: pushes everywhere along its Z")
+    sph = next(o for o in make("fd_sphere") if o.get("b4d_type") == "fd_sphere")
+    check([f.obj for f in ff.b4d_field_list] == [sph], "a Spherical Field made with the Field Force selected joins its Fields list")
+    sph.location = eloc + Vector((10, 10, 10))
+    bpy.context.view_layer.update()
+    play_to(15)
+    pos, vel, age = snap()
+    check(all(v.length < 1e-6 for v in vel), "the list rebuilt the force on its own: with the field far away, nothing moves")
+    sph.location = eloc
+    sph.b4d_fd_radius = 1000.0
+    play_to(15)
+    pos, vel, age = snap()
+    check(all(v.y > 0.01 for v, g in zip(vel, age) if g > 0.1), "moved over the particles, the field lets it push them")
+    for o in (ff, sph):
+        bpy.data.objects.remove(o)
+    for key, v in saved.items():
+        setattr(em, key, v)
+    for o in hidden:
+        o.hide_viewport = False
+    particles.sync(sc)
+
+
 def test_collide(em, grp):
     """Collide: particles fired at a floor with a Collider Body tag stop at it and bounce; Kill removes them."""
     sc = bpy.context.scene
@@ -603,6 +690,7 @@ def main():
     test_mesh_restriction(grp)
     test_spline_emitter(grp)
     test_kill_spin(em, grp)
+    test_forces(em, grp)
     test_collide(em, grp)
     test_push(em, grp)
     timing(em, grp, 100_000, "100k")

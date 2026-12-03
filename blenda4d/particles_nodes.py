@@ -420,18 +420,75 @@ def emit(b, geo, next_id, e, dt):
 
 # --- forces ------------------------------------------------------------------------------------------------------
 
-def _push(b, geo, accel, dt):
-    """velocity += accel * dt"""
+def _fields(b, f):
+    """How strongly force f works on each particle: its Fields list (the strongest field wins), or None (fully,
+    everywhere) with no fields."""
+    from . import moclone_fx
+    return moclone_fx.falloff(b.n, b.l, f)
+
+
+def _push(b, geo, accel, dt, f=None):
+    """velocity += accel * dt (times the force's fields)"""
+    w = _fields(b, f) if f is not None else None
+    if w is not None:
+        accel = b.vmath("SCALE", accel, scale=w)
     v = b.vmath("ADD", b.attr("velocity", "FLOAT_VECTOR"), b.vmath("SCALE", accel, scale=dt))
     return b.store(geo, "velocity", "FLOAT_VECTOR", v)
 
 
-def gravity(b, geo, f, dt):
-    oi = b.object_info(f)
+def _axis(b, f, local):
+    """The force object's local direction (Blender axes) in the group's space, unit length."""
     td = b.new("FunctionNodeTransformDirection")
-    b.put(td.inputs["Direction"], (0.0, 0.0, -1.0)); b.put(td.inputs["Transform"], oi.outputs["Transform"])
-    acc = b.vmath("SCALE", b.vmath("NORMALIZE", td.outputs[0]), scale=b.driven(f, "b4d_pf_accel", "var * 0.01"))
-    return _push(b, geo, acc, dt)
+    b.put(td.inputs["Direction"], local); b.put(td.inputs["Transform"], b.object_info(f).outputs["Transform"])
+    return b.vmath("NORMALIZE", td.outputs[0])
+
+
+def _centre(b, f):
+    tp = b.new("FunctionNodeTransformPoint")
+    b.put(tp.inputs["Vector"], (0.0, 0.0, 0.0)); b.put(tp.inputs["Transform"], b.object_info(f).outputs["Transform"])
+    return tp.outputs[0]
+
+
+def gravity(b, geo, f, dt):
+    acc = b.vmath("SCALE", _axis(b, f, (0.0, 0.0, -1.0)), scale=b.driven(f, "b4d_pf_accel", "var * 0.01"))
+    return _push(b, geo, acc, dt, f)
+
+
+def wind(b, geo, f, dt):
+    """Particles take on the wind's speed along its Z axis (shown), Response % of the difference each second."""
+    air = b.vmath("SCALE", _axis(b, f, (0.0, 1.0, 0.0)), scale=b.driven(f, "b4d_pf_wind", "var * 0.01"))
+    v = b.attr("velocity", "FLOAT_VECTOR")
+    rate = b.math("SUBTRACT", 1.0, b.math("POWER", b.driven(f, "b4d_pf_response", "max(1 - var / 100, 0)"), dt))
+    w = _fields(b, f)
+    if w is not None:
+        rate = b.math("MULTIPLY", rate, w)
+    return b.store(geo, "velocity", "FLOAT_VECTOR", b.vmath("ADD", v, b.vmath("SCALE", b.vmath("SUBTRACT", air, v), scale=rate)))
+
+
+def rotation(b, geo, f, dt):
+    """Swirls particles round the Rotation object's Y axis (shown), counter-clockwise seen from above."""
+    pos = b.new("GeometryNodeInputPosition").outputs[0]
+    axis = _axis(b, f, (0.0, 0.0, 1.0))
+    r = b.vmath("SUBTRACT", pos, _centre(b, f))
+    tangent = b.vmath("NORMALIZE", b.vmath("CROSS_PRODUCT", axis, r))
+    return _push(b, geo, b.vmath("SCALE", tangent, scale=b.driven(f, "b4d_pf_strength", "var * 0.01")), dt, f)
+
+
+def attractor(b, geo, f, dt):
+    """Pulls particles towards its centre (pushes them away with a negative Strength), no faster than Speed Limit."""
+    pos = b.new("GeometryNodeInputPosition").outputs[0]
+    to = b.vmath("NORMALIZE", b.vmath("SUBTRACT", _centre(b, f), pos))
+    geo = _push(b, geo, b.vmath("SCALE", to, scale=b.driven(f, "b4d_pf_strength", "var * 0.01")), dt, f)
+    v = b.attr("velocity", "FLOAT_VECTOR")
+    lim = b.driven(f, "b4d_pf_limit", "var * 0.01 if var > 0 else 1e9")
+    keep = b.math("MINIMUM", b.math("DIVIDE", lim, b.math("MAXIMUM", b.vmath("LENGTH", v), 1e-9)), 1.0)
+    return b.store(geo, "velocity", "FLOAT_VECTOR", b.vmath("SCALE", v, scale=keep))
+
+
+def field_force(b, geo, f, dt):
+    """Pushes particles along its Z axis (shown) as hard as its fields say: the force is where its fields are."""
+    acc = b.vmath("SCALE", _axis(b, f, (0.0, 1.0, 0.0)), scale=b.driven(f, "b4d_pf_strength", "var * 0.01"))
+    return _push(b, geo, acc, dt, f)
 
 
 def turbulence(b, geo, f, dt):
@@ -445,7 +502,7 @@ def turbulence(b, geo, f, dt):
     b.put(noise.inputs["Scale"], 1.0)
     centred = b.vmath("MULTIPLY_ADD", noise.outputs["Color"], (4.0, 4.0, 4.0), c=(-2.0, -2.0, -2.0))
     acc = b.vmath("SCALE", centred, scale=b.driven(f, "b4d_pf_strength", "var * 0.01"))
-    return _push(b, geo, acc, dt)
+    return _push(b, geo, acc, dt, f)
 
 
 # --- mappers -----------------------------------------------------------------------------------------------------
@@ -663,6 +720,9 @@ def integrate(b, geo, dt):
 def friction(b, geo, f, dt):
     """Slows particles down: velocity loses Friction % of itself every second."""
     keep = b.math("POWER", b.driven(f, "b4d_pf_friction", "max(1 - var / 100, 0)"), dt)
+    w = _fields(b, f)
+    if w is not None:                                       # where the fields are weaker, it slows them less
+        keep = b.math("SUBTRACT", 1.0, b.math("MULTIPLY", w, b.math("SUBTRACT", 1.0, keep)))
     v = b.vmath("SCALE", b.attr("velocity", "FLOAT_VECTOR"), scale=keep)
     return b.store(geo, "velocity", "FLOAT_VECTOR", v)
 
@@ -725,7 +785,8 @@ def spin(b, geo, s, dt):
     return b.store(geo, "rotation", "QUATERNION", rr.outputs[0])
 
 
-STAGES = {"pt_emitter": None, "pt_kill": kill, "pt_spin": spin, "pt_gravity": gravity, "pt_turbulence": turbulence, "pt_friction": friction,
+STAGES = {"pt_emitter": None, "pt_kill": kill, "pt_spin": spin, "pt_wind": wind, "pt_rotation": rotation,
+          "pt_attractor": attractor, "pt_fieldforce": field_force, "pt_gravity": gravity, "pt_turbulence": turbulence, "pt_friction": friction,
           "pt_colormapper": color_mapper, "pt_datamapper": data_mapper, "pt_collide": collide}
 
 
