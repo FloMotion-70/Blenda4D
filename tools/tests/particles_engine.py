@@ -213,6 +213,48 @@ def render(grp):
     check(red > lit * 0.3, f"in their own colour: red Color gives red spheres ({red} red pixels)")
 
 
+def test_mappers(em, grp):
+    """Data Mapper: Radius grows with age, Opacity fades, Luminance lights; Color Mapper into Luminance."""
+    sc = bpy.context.scene
+    em.b4d_pe_life = 30.0
+    em.b4d_pe_pradius = 2.0
+    dm = next(o for o in make("pt_datamapper") if o.get("b4d_type") == "pt_datamapper")
+    check(dm.b4d_pm_target == "RADIUS" and (dm.b4d_pm_lower, dm.b4d_pm_upper) == (100.0, 300.0), "Data Mapper starts on Radius 100% to 300%")
+    particles.sync(sc)
+    play_to(25)
+    pc = cloud(grp)
+    ages, rad = attr(pc, "age"), attr(pc, "radius")
+    young = [r for r, a in zip(rad, ages) if a < 0.05]
+    old = [r for r, a in zip(rad, ages) if a > 0.75]
+    check(young and old and abs(young[0] - 0.02) < 0.002 and old[0] > 0.045,
+          f"Radius grows with age (newborn {young[0] * 100:.1f} cm, old {old[0] * 100:.1f} cm)")
+    dm.b4d_pm_target = "OPACITY"
+    particles.sync(sc)
+    play_to(25)
+    pc = cloud(grp)
+    tr, ages = attr(pc, "transparency"), attr(pc, "age")
+    check(tr and max(t for t, a in zip(tr, ages) if a > 0.75) > 0.7 and min(tr) >= 0.0, "Opacity fades them out with age")
+    dm.b4d_pm_target = "SPEED"
+    particles.sync(sc)
+    play_to(25)
+    pc = cloud(grp)
+    sp = [(v[0] ** 2 + v[1] ** 2 + v[2] ** 2) ** 0.5 for v in attr(pc, "velocity")]
+    ages = attr(pc, "age")
+    check(min(s for s, a in zip(sp, ages) if a > 0.75) < 0.3, "Speed slows them to a stop with age")
+    bpy.data.objects.remove(dm)
+    cm = next(o for o in make("pt_colormapper") if o.get("b4d_type") == "pt_colormapper")
+    cm.b4d_pm_into_lum = True
+    cm.b4d_pm_lum = 4.0
+    particles.sync(sc)
+    play_to(25)
+    lum = attr(cloud(grp), "luminance")
+    check(lum and 0.5 < max(lum) <= 4.0 + 1e-3, f"Color Mapper into Luminance lights them (up to {max(lum):.2f})")
+    bpy.data.objects.remove(cm)
+    em.b4d_pe_pradius = 1.0
+    em.b4d_pe_life = 20.0
+    particles.sync(sc)
+
+
 def volume(grp):
     """Render as Volume: the group's geometry becomes a cloud with density, color and mask grids (shown in the viewport
     here, since a headless run evaluates as the viewport does)."""
@@ -238,6 +280,7 @@ def main():
     setup()
     em, grp = test_basic()
     test_stages(em, grp)
+    test_mappers(em, grp)
     timing(em, grp, 100_000, "100k")
     timing(em, grp, 1_000_000, "1M")
     volume(grp)

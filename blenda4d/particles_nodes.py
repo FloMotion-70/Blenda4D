@@ -23,6 +23,7 @@ class B:
 
     def __init__(self, tree, scene):
         self.t, self.n, self.l, self.scene = tree, tree.nodes, tree.links, scene
+        self.needs = set()
 
     def new(self, typ, **attrs):
         node = self.n.new(typ)
@@ -231,6 +232,8 @@ def emit(b, geo, next_id, e, dt):
     new = b.store(new, "velocity", "FLOAT_VECTOR", vel)
     new = b.store(new, "Color", "FLOAT_COLOR", color)
     new = b.store(new, "radius", "FLOAT", rad)
+    if "birth_radius" in b.needs:
+        new = b.store(new, "birth_radius", "FLOAT", rad)
     new = b.store(new, "lifetime", "FLOAT", life)
     new = b.store(new, "age", "FLOAT", 0.0)
     new = b.store(new, "id", "INT", ident)
@@ -294,24 +297,81 @@ def ramp_group(m):
     return g
 
 
-def color_mapper(b, geo, m, dt):
-    mode = m.b4d_pm_mode
-    if mode == "SPEED":
+def _source(b, m):
+    """The mapper's input, 0..1: Age % (0 at birth, 1 at the end of the lifetime) or Speed (1 at Maximum Speed)."""
+    if m.b4d_pm_mode == "SPEED":
         f = b.math("DIVIDE", b.vmath("LENGTH", b.attr("velocity", "FLOAT_VECTOR")),
                    b.driven(m, "b4d_pm_max_speed", "max(var * 0.01, 1e-6)"))
-    else:                                         # Age %: 0 at birth, 1 at the end of its life
+    else:
         life = b.attr("lifetime", "FLOAT")
         f = b.math("MULTIPLY", b.math("DIVIDE", b.attr("age", "FLOAT"), b.math("MAXIMUM", life, 1e-6)),
                    b.math("GREATER_THAN", life, 0.0))
-    f = b.math("MINIMUM", b.math("MAXIMUM", f, 0.0), 1.0)
+    return b.math("MINIMUM", b.math("MAXIMUM", f, 0.0), 1.0)
+
+
+def _blend(b, m, old, new):
+    """old -> new by the mapper's Strength."""
+    return b.math("MULTIPLY_ADD", b.math("SUBTRACT", new, old), b.driven(m, "b4d_pm_strength", "var / 100"), old)
+
+
+def color_mapper(b, geo, m, dt):
+    """Colours particles from its gradient; with Map Into Luminance, the gradient's brightness also sets how much
+    light each particle gives off (up to Luminance)."""
     grp = b.new("GeometryNodeGroup")
     grp.node_tree = ramp_group(m)
-    b.put(grp.inputs[0], f)
-    mix = b.new("ShaderNodeMix", data_type="RGBA", blend_type="MIX")
-    b.put(mix.inputs["Factor"], b.driven(m, "b4d_pm_strength", "var / 100"))
-    b.put(mix.inputs["A"], b.attr("Color", "FLOAT_COLOR"))
-    b.put(mix.inputs["B"], grp.outputs[0])
-    return b.store(geo, "Color", "FLOAT_COLOR", mix.outputs["Result"])
+    b.put(grp.inputs[0], _source(b, m))
+    grad = grp.outputs[0]
+    if m.b4d_pm_into_color:
+        mix = b.new("ShaderNodeMix", data_type="RGBA", blend_type="MIX")
+        b.put(mix.inputs["Factor"], b.driven(m, "b4d_pm_strength", "var / 100"))
+        b.put(mix.inputs["A"], b.attr("Color", "FLOAT_COLOR"))
+        b.put(mix.inputs["B"], grad)
+        geo = b.store(geo, "Color", "FLOAT_COLOR", mix.outputs["Result"])
+    if m.b4d_pm_into_lum:
+        hsv = b.new("FunctionNodeSeparateColor", mode="HSV")
+        b.put(hsv.inputs[0], grad)
+        lum = b.math("MULTIPLY", hsv.outputs[2], b.driven(m, "b4d_pm_lum"))
+        geo = b.store(geo, "luminance", "FLOAT", _blend(b, m, b.attr("luminance", "FLOAT"), lum))
+    return geo
+
+
+def curve_group(m):
+    """The Data Mapper's curve (0..1 in, 0..1 out), in a node group of its own so a rebuild keeps it."""
+    name = f"Blenda Data Mapper [{m.name}]"
+    g = bpy.data.node_groups.get(m.get("b4d_curve", "")) or bpy.data.node_groups.get(name)
+    if g is None:
+        g = bpy.data.node_groups.new(name, "GeometryNodeTree")
+        g.interface.new_socket("Factor", in_out="INPUT", socket_type="NodeSocketFloat")
+        g.interface.new_socket("Value", in_out="OUTPUT", socket_type="NodeSocketFloat")
+        gi, go = g.nodes.new("NodeGroupInput"), g.nodes.new("NodeGroupOutput")
+        c = g.nodes.new("ShaderNodeFloatCurve")
+        c.name = "Curve"
+        g.links.new(gi.outputs[0], c.inputs["Value"])
+        g.links.new(c.outputs[0], go.inputs[0])
+    m["b4d_curve"] = g.name
+    return g
+
+
+def data_mapper(b, geo, m, dt):
+    """Maps Age % or Speed through its curve into Lower..Upper, and sets that on the particles' Radius (% of the
+    radius they were born with), Luminance, Opacity (%) or Speed (cm/s), by Strength."""
+    grp = b.new("GeometryNodeGroup")
+    grp.node_tree = curve_group(m)
+    b.put(grp.inputs[0], _source(b, m))
+    lo, hi = b.driven(m, "b4d_pm_lower"), b.driven(m, "b4d_pm_upper")
+    val = b.math("MULTIPLY_ADD", grp.outputs[0], b.math("SUBTRACT", hi, lo), lo)
+    target = m.b4d_pm_target
+    if target == "RADIUS":
+        r = b.math("MULTIPLY", b.attr("birth_radius", "FLOAT"), b.math("MULTIPLY", val, 0.01))
+        return b.store(geo, "radius", "FLOAT", _blend(b, m, b.attr("radius", "FLOAT"), r))
+    if target == "LUMINANCE":
+        return b.store(geo, "luminance", "FLOAT", _blend(b, m, b.attr("luminance", "FLOAT"), val))
+    if target == "OPACITY":
+        clear = b.math("SUBTRACT", 1.0, b.math("MULTIPLY", val, 0.01))
+        return b.store(geo, "transparency", "FLOAT", _blend(b, m, b.attr("transparency", "FLOAT"), clear))
+    v = b.attr("velocity", "FLOAT_VECTOR")                 # Speed: keeps the direction, sets how fast
+    sp = _blend(b, m, b.vmath("LENGTH", v), b.math("MULTIPLY", val, 0.01))
+    return b.store(geo, "velocity", "FLOAT_VECTOR", b.vmath("SCALE", b.vmath("NORMALIZE", v), scale=sp))
 
 
 # --- the step ----------------------------------------------------------------------------------------------------
@@ -339,7 +399,19 @@ def friction(b, geo, f, dt):
 
 
 STAGES = {"pt_emitter": None, "pt_gravity": gravity, "pt_turbulence": turbulence, "pt_friction": friction,
-          "pt_colormapper": color_mapper}
+          "pt_colormapper": color_mapper, "pt_datamapper": data_mapper}
+
+
+def needs(stages):
+    """Extra attributes the stages read or write: birth_radius (a Data Mapper on Radius), luminance, transparency."""
+    out = set()
+    for k, o in stages:
+        if k == "pt_datamapper":
+            out.add({"RADIUS": "birth_radius", "LUMINANCE": "luminance", "OPACITY": "transparency"}.get(o.b4d_pm_target, ""))
+        elif k == "pt_colormapper" and o.b4d_pm_into_lum:
+            out.add("luminance")
+    out.discard("")
+    return out
 
 
 def _mdriven(nt, owner, path, expr="var"):
@@ -366,6 +438,13 @@ def _mmath(nt, op, a, b=None):
     return m.outputs[0]
 
 
+def _lit(nt, bsdf, a):
+    """Luminance (0 unless a mapper sets it): the particle gives off its own colour's light."""
+    lum = nt.nodes.new("ShaderNodeAttribute"); lum.attribute_name = "luminance"
+    nt.links.new(a.outputs["Color"], bsdf.inputs["Emission Color"])
+    nt.links.new(lum.outputs["Fac"], bsdf.inputs["Emission Strength"])
+
+
 def material(group_ob):
     """The group's own material, built for its Render mode. Each particle's colour is the Color attribute.
     Solid: plain spheres. Soft: opaque in the middle, fading to fully clear at the rim (Falloff shapes the fade,
@@ -378,6 +457,7 @@ def material(group_ob):
         nt.nodes.remove(n)
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     a = nt.nodes.new("ShaderNodeAttribute"); a.attribute_name = "Color"
+    clear_ = nt.nodes.new("ShaderNodeAttribute"); clear_.attribute_name = "transparency"   # 0 unless a Data Mapper sets it
     mode = group_ob.b4d_pg_render
     if mode == "VOLUME":
         pv = nt.nodes.new("ShaderNodeVolumePrincipled")
@@ -399,10 +479,15 @@ def material(group_ob):
         total = _mmath(nt, "MULTIPLY", _mmath(nt, "MULTIPLY", inside, wisp), _mdriven(nt, group_ob, "b4d_pg_density"))
         nt.links.new(total, pv.inputs["Density"])
         nt.links.new(col.outputs["Vector"], pv.inputs["Color"])
+        glow = nt.nodes.new("ShaderNodeAttribute"); glow.attribute_name = "glow"     # luminance (none if unmapped)
+        nt.links.new(col.outputs["Vector"], pv.inputs["Emission Color"])
+        nt.links.new(_mmath(nt, "MULTIPLY", glow.outputs["Fac"], mask.outputs["Fac"]), pv.inputs["Emission Strength"])
         nt.links.new(pv.outputs[0], out.inputs["Volume"])
     elif mode == "SOLID":
         bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
         nt.links.new(a.outputs["Color"], bsdf.inputs["Base Color"])
+        _lit(nt, bsdf, a)
+        nt.links.new(_mmath(nt, "SUBTRACT", 1.0, clear_.outputs["Fac"]), bsdf.inputs["Alpha"])
         nt.links.new(bsdf.outputs[0], out.inputs["Surface"])
     else:
         # how far from the rim: 1 where the sphere faces the camera (its middle), 0 at its outline
@@ -410,14 +495,16 @@ def material(group_ob):
         centre = _mmath(nt, "SUBTRACT", 1.0, lw.outputs["Facing"])
         fade = _mmath(nt, "POWER", centre, _mdriven(nt, group_ob, "b4d_pg_falloff"))
         alpha = _mmath(nt, "MULTIPLY", _mmath(nt, "MULTIPLY", fade, _mdriven(nt, group_ob, "b4d_pg_opacity", "var / 100")),
-                       a.outputs["Alpha"])
+                       _mmath(nt, "SUBTRACT", 1.0, clear_.outputs["Fac"]))
         if mode == "GLOW":
             surf = nt.nodes.new("ShaderNodeEmission")
             nt.links.new(a.outputs["Color"], surf.inputs["Color"])
-            nt.links.new(_mdriven(nt, group_ob, "b4d_pg_glow"), surf.inputs["Strength"])
+            lum = nt.nodes.new("ShaderNodeAttribute"); lum.attribute_name = "luminance"
+            nt.links.new(_mmath(nt, "ADD", _mdriven(nt, group_ob, "b4d_pg_glow"), lum.outputs["Fac"]), surf.inputs["Strength"])
         else:
             surf = nt.nodes.new("ShaderNodeBsdfPrincipled")
             nt.links.new(a.outputs["Color"], surf.inputs["Base Color"])
+            _lit(nt, surf, a)
         clear = nt.nodes.new("ShaderNodeBsdfTransparent")
         mix = nt.nodes.new("ShaderNodeMixShader")
         nt.links.new(alpha, mix.inputs["Fac"])
@@ -441,6 +528,7 @@ def build(group_ob, stages, scene):
     tree.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
     tree["b4d_owner"] = group_ob.name
     b = B(tree, scene)
+    b.needs = needs(stages)
     gi, go = b.new("NodeGroupInput"), b.new("NodeGroupOutput")
     sim_in, sim_out = b.new("GeometryNodeSimulationInput"), b.new("GeometryNodeSimulationOutput")
     sim_in.pair_with_output(sim_out)
@@ -509,6 +597,13 @@ def smoke(b, group_ob, pts, shown):
     d = b.math("DIVIDE", b.vmath("DISTANCE", pos, at("position", None, "FLOAT_VECTOR")),
                b.math("MAXIMUM", b.math("MULTIPLY", at(radius, None, "FLOAT"), size), 1e-6))
     dens = b.math("POWER", b.math("MAXIMUM", b.math("SUBTRACT", 1.0, d), 0.0), b.driven(group_ob, "b4d_pg_falloff"))
+    if "transparency" in b.needs:                           # a Data Mapper on Opacity thins each puff
+        dens = b.math("MULTIPLY", dens, b.math("SUBTRACT", 1.0, at("transparency", "FLOAT", "FLOAT")))
+
+    def soften(grid):                       # blur: neighbouring puffs flow into one cloud instead of meeting at seams
+        m = b.new("GeometryNodeGridMean", data_type="FLOAT")
+        b.l.new(grid, m.inputs["Grid"]); m.inputs["Width"].default_value = 1; m.inputs["Iterations"].default_value = 3
+        return m.outputs["Grid"]
     ftg = b.new("GeometryNodeFieldToGrid", data_type="FLOAT")    # one pass over the voxels makes both grids
     vox = b.new("GeometryNodeGridVoxelize", data_type="FLOAT")    # a grid stores whole 8x8x8 blocks as one value: split
     b.l.new(get.outputs["Grid"], vox.inputs["Grid"])                # them into voxels so each gets its own (no square puffs)
@@ -517,15 +612,16 @@ def smoke(b, group_ob, pts, shown):
     ftg.grid_items.new("VECTOR", "color")
     b.put(ftg.inputs["density"], dens)
     b.put(ftg.inputs["color"], at("Color", "FLOAT_COLOR", "FLOAT_COLOR"))
+    grids = [("density", "FLOAT", soften(ftg.outputs["density"])), ("color", "VECTOR_FLOAT", ftg.outputs["color"]),
+             ("mask", "FLOAT", soften(vox.outputs["Grid"]))]
+    if "luminance" in b.needs:                              # light from inside the smoke, as fire gives
+        ftg.grid_items.new("FLOAT", "glow")
+        b.put(ftg.inputs["glow"], at("luminance", "FLOAT", "FLOAT"))
+        grids.append(("glow", "FLOAT", ftg.outputs["glow"]))
     vol = p2v.outputs[0]
     # Field to Grid gives the space between particles a small density of its own (its background): "mask" (1 inside a
     # puff, 0 everywhere else) is kept so the material can clear it
-    def soften(grid):                       # blur: neighbouring puffs flow into one cloud instead of meeting at seams
-        m = b.new("GeometryNodeGridMean", data_type="FLOAT")
-        b.l.new(grid, m.inputs["Grid"]); m.inputs["Width"].default_value = 1; m.inputs["Iterations"].default_value = 3
-        return m.outputs["Grid"]
-    for name, data, grid in (("density", "FLOAT", soften(ftg.outputs["density"])), ("color", "VECTOR_FLOAT", ftg.outputs["color"]),
-                             ("mask", "FLOAT", soften(vox.outputs["Grid"]))):
+    for name, data, grid in grids:
         st = b.new("GeometryNodeStoreNamedGrid", data_type=data)
         b.l.new(vol, st.inputs["Volume"]); st.inputs["Name"].default_value = name
         b.l.new(grid, st.inputs["Grid"])

@@ -652,7 +652,7 @@ CREATE_GROUPS = (
     None,
     ("particles", [(n, i, None, {}) for n, i in (("Basic Emitter", "PARTICLES"), ("Particle Group", "PARTICLE_POINT"),
                    ("Gravity", "FORCE_FORCE"), ("Turbulence", "FORCE_TURBULENCE"), ("Friction", "FORCE_DRAG"),
-                   ("Color Mapper", "COLOR"))]),
+                   ("Color Mapper", "COLOR"), ("Data Mapper", "FCURVE"))]),
     None,
     ("environment", [(n, i, None, {}) for n, i in (("Sky", "WORLD"), ("Floor", "MESH_PLANE"), ("Background", "IMAGE_BACKGROUND"))]),
     ("camera", [("Camera", "OUTLINER_OB_CAMERA", "object.camera_add", {})]),

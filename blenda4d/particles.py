@@ -25,19 +25,21 @@ from . import particles_nodes as pn
 GROUP = "pt_group"
 EMITTER = "pt_emitter"
 FORCES = ("pt_gravity", "pt_turbulence", "pt_friction")
-MAPPERS = ("pt_colormapper",)
+MAPPERS = ("pt_colormapper", "pt_datamapper")
 MOD = "Blenda Particles"
 LABELS = {"pt_emitter": "Basic Emitter", "pt_group": "Particle Group", "pt_gravity": "Gravity",
-          "pt_turbulence": "Turbulence", "pt_friction": "Friction", "pt_colormapper": "Color Mapper"}
+          "pt_turbulence": "Turbulence", "pt_friction": "Friction", "pt_colormapper": "Color Mapper",
+          "pt_datamapper": "Data Mapper"}
 TIPS = {"pt_emitter": "Makes particles: where they are born, how fast and which way they go, how long they live",
         "pt_group": "Holds particles: emitters linked to it fill it, forces and mappers under it act only on it",
         "pt_gravity": "Pulls particles down (along the Gravity object's -Y), faster and faster",
         "pt_turbulence": "Pushes particles around in a swirling noise",
         "pt_friction": "Slows particles down, as air does: it tames turbulence",
-        "pt_colormapper": "Colours particles from a gradient, by their age or their speed"}
+        "pt_colormapper": "Colours particles from a gradient, by their age or their speed; it can set their light too",
+        "pt_datamapper": "Changes the particles' size, light, opacity or speed through a curve, by their age or their speed"}
 ICONS = {"pt_emitter": "PARTICLES", "pt_group": "PARTICLE_POINT", "pt_gravity": "FORCE_FORCE",
-         "pt_turbulence": "FORCE_TURBULENCE", "pt_friction": "FORCE_DRAG", "pt_colormapper": "COLOR"}
-ORDER = ("pt_emitter", "pt_group", "pt_gravity", "pt_turbulence", "pt_friction", "pt_colormapper")
+         "pt_turbulence": "FORCE_TURBULENCE", "pt_friction": "FORCE_DRAG", "pt_colormapper": "COLOR", "pt_datamapper": "FCURVE"}
+ORDER = ("pt_emitter", "pt_group", "pt_gravity", "pt_turbulence", "pt_friction", "pt_colormapper", "pt_datamapper")
 
 
 def kind(ob):
@@ -68,6 +70,15 @@ def _material(self, context):
     """A new Render mode builds the group's material again; the simulation keeps its cache."""
     if kind(self) == GROUP:
         pn.material(self)
+
+
+RANGES = {"RADIUS": (100.0, 300.0), "LUMINANCE": (0.0, 5.0), "OPACITY": (100.0, 0.0), "SPEED": (100.0, 0.0)}
+
+
+def _target(self, context):
+    """A new Parameter starts from a range that suits it (grow to 3x, light up, fade out, slow to a stop)."""
+    self.b4d_pm_lower, self.b4d_pm_upper = RANGES[self.b4d_pm_target]
+    _rebuild(self, context)
 
 
 def _props():
@@ -169,7 +180,20 @@ def _props():
     O.b4d_pm_max_speed = P.FloatProperty(name="Maximum Speed", default=500.0, min=0.0,
                                          description="The speed (cm per second) that takes the gradient's right end", **live)
     O.b4d_pm_strength = P.FloatProperty(name="Strength", default=100.0, min=0.0, max=100.0, subtype="PERCENTAGE",
-                                        description="How much the gradient replaces the particles' colour", **live)
+                                        description="How much the mapper replaces what the particles had", **live)
+    O.b4d_pm_into_color = P.BoolProperty(name="Color", default=True, description="The gradient sets the particles' colour", **rb)
+    O.b4d_pm_into_lum = P.BoolProperty(name="Luminance", default=False,
+                                       description="The gradient's brightness sets how much light the particles give off", **rb)
+    O.b4d_pm_lum = P.FloatProperty(name="Luminance", default=5.0, min=0.0, soft_max=100.0,
+                                   description="The light a particle gives off where the gradient is at its brightest", **live)
+    O.b4d_pm_target = P.EnumProperty(name="Parameter", items=[
+        ("RADIUS", "Radius", "The particles' size, as a share of the radius they were born with"),
+        ("LUMINANCE", "Luminance", "How much light the particles give off"),
+        ("OPACITY", "Opacity", "How solid the particles are: 0% is invisible"),
+        ("SPEED", "Speed", "How fast the particles go (cm per second); they keep their direction")],
+        default="RADIUS", update=_target)
+    O.b4d_pm_lower = P.FloatProperty(name="Lower", default=100.0, description="The value where the curve is at its bottom", **live)
+    O.b4d_pm_upper = P.FloatProperty(name="Upper", default=300.0, description="The value where the curve is at its top", **live)
 
 
 PROPS = ("b4d_pe_group", "b4d_pe_mode", "b4d_pe_rate", "b4d_pe_per", "b4d_pf_friction", "b4d_pe_count", "b4d_pe_interval", "b4d_pe_start", "b4d_pe_stop",
@@ -177,7 +201,8 @@ PROPS = ("b4d_pe_group", "b4d_pe_mode", "b4d_pe_rate", "b4d_pe_per", "b4d_pf_fri
          "b4d_pe_speed_var", "b4d_pe_direction", "b4d_pe_spread", "b4d_pe_pradius", "b4d_pe_pradius_var",
          "b4d_pe_color_mode", "b4d_pe_color", "b4d_pg_draw", "b4d_pg_dot", "b4d_pg_render", "b4d_pg_falloff", "b4d_pg_opacity", "b4d_pg_glow",
          "b4d_pg_density", "b4d_pg_vol_size", "b4d_pg_vol_grow", "b4d_pg_voxel", "b4d_pg_noise", "b4d_pg_noise_scale", "b4d_pg_vol_view", "b4d_pf_accel", "b4d_pf_strength",
-         "b4d_pf_scale", "b4d_pf_frequency", "b4d_pm_mode", "b4d_pm_max_speed", "b4d_pm_strength")
+         "b4d_pf_scale", "b4d_pf_frequency", "b4d_pm_mode", "b4d_pm_max_speed", "b4d_pm_strength",
+         "b4d_pm_into_color", "b4d_pm_into_lum", "b4d_pm_lum", "b4d_pm_target", "b4d_pm_lower", "b4d_pm_upper")
 
 
 # --- the stages of a group -----------------------------------------------------------------------------------------
@@ -238,7 +263,9 @@ def _signature(group, stages):
         if k == EMITTER:
             extra = f"{o.b4d_pe_mode}:{o.b4d_pe_per}:{o.b4d_pe_shape}:{o.b4d_pe_direction}:{o.b4d_pe_color_mode}"
         elif k == "pt_colormapper":
-            extra = o.b4d_pm_mode
+            extra = f"{o.b4d_pm_mode}:{o.b4d_pm_into_color}:{o.b4d_pm_into_lum}"
+        elif k == "pt_datamapper":
+            extra = f"{o.b4d_pm_mode}:{o.b4d_pm_target}"
         sig.append(f"{k}:{o.name}:{extra}")
     return sig
 
@@ -323,7 +350,9 @@ def _seg(c, ob, prop, text):
     """A label and the property's choices as side-by-side buttons."""
     r = c.split(factor=0.4, align=True)
     lab = r.row(); lab.alignment = "RIGHT"; lab.label(text=text)
-    r.row(align=True).prop(ob, prop, expand=True)
+    b = r.row(align=True)
+    b.use_property_split = False                         # (split would repeat the property's name before the buttons)
+    b.prop(ob, prop, expand=True)
 
 
 def _section(c, ob, key, text):
@@ -424,7 +453,7 @@ def page_render(col, ob):
         c.prop(ob, "b4d_pg_falloff"); c.prop(ob, "b4d_pg_opacity")
     if ob.b4d_pg_render == "GLOW":
         c.prop(ob, "b4d_pg_glow")
-    c.label(text="Each particle's colour is the Color attribute: any material can read it", icon="INFO")
+    _wrapped(c, "Each particle's colour is the Color attribute: any material can read it")
 
 
 def page_group(col, ob):
@@ -461,11 +490,27 @@ def page_turbulence(col, ob):
     c.prop(ob, "b4d_pf_strength"); c.prop(ob, "b4d_pf_scale"); c.prop(ob, "b4d_pf_frequency")
 
 
-def page_colormapper(col, ob):
-    c = col.column()
-    c.prop(ob, "b4d_pm_mode")
+def _wrapped(col, text, icon="INFO", width=44):
+    import textwrap
+    for i, line in enumerate(textwrap.wrap(text, width)):
+        col.label(text=line, icon=icon if i == 0 else "BLANK1")
+
+
+def _map_source(c, ob):
+    c.prop(ob, "b4d_pm_mode", text="Source")
     if ob.b4d_pm_mode == "SPEED":
         c.prop(ob, "b4d_pm_max_speed")
+
+
+def page_colormapper(col, ob):
+    c = col.column()
+    _map_source(c, ob)
+    r = c.split(factor=0.4, align=True)
+    lab = r.row(); lab.alignment = "RIGHT"; lab.label(text="Map Into")
+    b = r.row(align=True); b.use_property_split = False
+    b.prop(ob, "b4d_pm_into_color", toggle=True); b.prop(ob, "b4d_pm_into_lum", toggle=True)
+    if ob.b4d_pm_into_lum:
+        c.prop(ob, "b4d_pm_lum")
     c.prop(ob, "b4d_pm_strength")
     g = bpy.data.node_groups.get(ob.get("b4d_ramp", ""))
     node = g.nodes.get("Gradient") if g is not None else None
@@ -474,10 +519,27 @@ def page_colormapper(col, ob):
         c.template_color_ramp(node, "color_ramp", expand=True)
 
 
+UNITS = {"RADIUS": "%", "LUMINANCE": "", "OPACITY": "%", "SPEED": " cm/s"}
+
+
+def page_datamapper(col, ob):
+    c = col.column()
+    _seg(c, ob, "b4d_pm_target", "Parameter")
+    _map_source(c, ob)
+    u = UNITS[ob.b4d_pm_target]
+    c.prop(ob, "b4d_pm_lower", text=f"Lower{' (' + u.strip() + ')' if u else ''}")
+    c.prop(ob, "b4d_pm_upper", text=f"Upper{' (' + u.strip() + ')' if u else ''}")
+    c.prop(ob, "b4d_pm_strength")
+    g = bpy.data.node_groups.get(ob.get("b4d_curve", ""))
+    node = g.nodes.get("Curve") if g is not None else None
+    if node is not None:
+        c.label(text="Curve: " + ("birth to end of life" if ob.b4d_pm_mode == "AGE" else "still to Maximum Speed"))
+        c.template_curve_mapping(node, "mapping")
+
+
 def _scope_hint(col, ob):
     owner = _owner_group(ob)
-    col.label(text=f"Acts on {owner.name} only" if owner else "Acts on every Particle Group (put it under one to limit it)",
-              icon="INFO")
+    _wrapped(col, f"Acts on {owner.name} only" if owner else "Acts on every Particle Group (put it under one to limit it)")
 
 
 def _with_scope(page):
@@ -575,7 +637,8 @@ def register():
              "pt_gravity": ([("FORCE", "Force")], {"FORCE": _with_scope(page_gravity)}),
              "pt_turbulence": ([("FORCE", "Force")], {"FORCE": _with_scope(page_turbulence)}),
              "pt_friction": ([("FORCE", "Force")], {"FORCE": _with_scope(page_friction)}),
-             "pt_colormapper": ([("MAPPER", "Mapper")], {"MAPPER": _with_scope(page_colormapper)})}
+             "pt_colormapper": ([("MAPPER", "Mapper")], {"MAPPER": _with_scope(page_colormapper)}),
+             "pt_datamapper": ([("MAPPER", "Mapper")], {"MAPPER": _with_scope(page_datamapper)})}
     from . import bars
     if "particles" in bars.GROUPS:
         bars.GROUPS["particles"][:] = []
