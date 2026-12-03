@@ -24,12 +24,12 @@ OBJECT_PANELS = ("Property Editor", "View2D Buttons List")
 # Ctrl keys also get a Cmd version on macOS (as in Blender's own presets).
 KEYS = [
     # --- viewport navigation: hold Alt and drag with a mouse button, or hold 1 / 2 / 3 and move the mouse
-    ("3D View", "view3d.rotate", {"type": "LEFTMOUSE", "value": "PRESS", "alt": True}, None),
-    ("3D View", "view3d.move", {"type": "MIDDLEMOUSE", "value": "PRESS", "alt": True}, None),
+    ("3D View", "blenda4d.raycast_navigation", {"type": "LEFTMOUSE", "value": "PRESS", "alt": True}, [("mode", "ORBIT")]),
+    ("3D View", "blenda4d.raycast_navigation", {"type": "MIDDLEMOUSE", "value": "PRESS", "alt": True}, [("mode", "PAN")]),
     # middle drag orbits, a middle click switches between one view and four
     ("3D View", "view3d.rotate", {"type": "MIDDLEMOUSE", "value": "CLICK_DRAG"}, None),
     ("3D View", "blenda4d.quad_view", {"type": "MIDDLEMOUSE", "value": "CLICK"}, None),
-    ("3D View", "view3d.zoom", {"type": "RIGHTMOUSE", "value": "PRESS", "alt": True}, None),
+    ("3D View", "blenda4d.raycast_navigation", {"type": "RIGHTMOUSE", "value": "PRESS", "alt": True}, [("mode", "ZOOM")]),
     # Alt+wheel zooms like the wheel alone; Ctrl+Alt+wheel (Cmd+Option on a Mac) magnifies the picture around the
     # pointer without moving the camera, and Ctrl+Alt+middle drag moves the magnified picture
     ("3D View", "view3d.zoom", {"type": "WHEELINMOUSE", "value": "PRESS", "alt": True}, [("delta", 1)]),
@@ -38,11 +38,11 @@ KEYS = [
     ("3D View", "blenda4d.magnify_out", {"type": "WHEELOUTMOUSE", "value": "PRESS", "ctrl": True, "alt": True}, None),
     ("3D View", "blenda4d.magnify_scroll", {"type": "TRACKPADPAN", "value": "ANY", "ctrl": True, "alt": True}, None),
     ("3D View", "blenda4d.magnify_pan", {"type": "MIDDLEMOUSE", "value": "PRESS", "ctrl": True, "alt": True}, None),
-    # N, then a letter: C4D's display menu (S in it shows or hides the sidebar, Blender's N)
+    # N, then a letter: display menu (S in it shows or hides the sidebar, Blender's N)
     ("3D View", "wm.call_menu", {"type": "N", "value": "PRESS"}, [("name", "BLENDA4D_MT_display")]),
-    ("3D View", "view3d.move", {"type": "ONE", "value": "PRESS"}, None),
-    ("3D View", "view3d.zoom", {"type": "TWO", "value": "PRESS"}, None),
-    ("3D View", "view3d.rotate", {"type": "THREE", "value": "PRESS"}, None),
+    ("3D View", "blenda4d.raycast_navigation", {"type": "ONE", "value": "PRESS"}, [("mode", "PAN")]),
+    ("3D View", "blenda4d.raycast_navigation", {"type": "TWO", "value": "PRESS"}, [("mode", "ZOOM")]),
+    ("3D View", "blenda4d.raycast_navigation", {"type": "THREE", "value": "PRESS"}, [("mode", "ORBIT")]),
     # --- tools: E move, R rotate, T scale, Space back to selection
     ("3D View", "wm.tool_set_by_id", {"type": "E", "value": "PRESS"}, [("name", "builtin.move")]),
     ("3D View", "wm.tool_set_by_id", {"type": "R", "value": "PRESS"}, [("name", "builtin.rotate")]),

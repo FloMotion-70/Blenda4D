@@ -103,7 +103,9 @@ def s_t_check():
 def s_space_check():
     check(tool() == "builtin.select_box", f"Space -> selection tool ({tool()})")
     check(not bpy.context.screen.is_animation_playing, "Space in the viewport does not play")
-    STATE["rot"] = r3d().view_rotation.copy()
+    # Save baseline view so we can compare 3 vs Alt+LMB, 1 vs Alt+MMB, 2 vs Alt+RMB
+    STATE["base"] = (r3d().view_location.copy(), r3d().view_rotation.copy(), r3d().view_distance)
+    ev("MOUSEMOVE", "NOTHING")
     ev("THREE", "PRESS")
 
 
@@ -120,29 +122,13 @@ def s_orbit_release():
 
 @step
 def s_orbit_check():
-    d = r3d().view_rotation.rotation_difference(STATE["rot"]).angle
+    r = r3d()
+    STATE["k3"] = (r.view_location.copy(), r.view_rotation.copy(), r.view_distance)
+    d = r.view_rotation.rotation_difference(STATE["base"][1]).angle
     check(d > 0.05, f"hold 3 + move the mouse orbits the view ({d:.3f} rad)")
-    STATE["loc"] = r3d().view_location.copy()
-    ev("MOUSEMOVE", "NOTHING")
-    ev("MIDDLEMOUSE", "PRESS", alt=True)
-
-
-@step
-def s_pan_move():
-    for i in range(1, 6):
-        ev("MOUSEMOVE", "NOTHING", dx=i * 20, alt=True)
-
-
-@step
-def s_pan_release():
-    ev("MIDDLEMOUSE", "RELEASE", dx=100, alt=True)
-
-
-@step
-def s_pan_check():
-    d = (r3d().view_location - STATE["loc"]).length
-    check(d > 0.01, f"Alt + middle drag pans ({d:.3f})")
-    STATE["rot"] = r3d().view_rotation.copy()
+    # Reset to baseline and repeat exact drag with Alt+LMB
+    r.view_location, r.view_rotation, r.view_distance = STATE["base"][0].copy(), STATE["base"][1].copy(), STATE["base"][2]
+    r.update()
     ev("MOUSEMOVE", "NOTHING")
     ev("LEFTMOUSE", "PRESS", alt=True)
 
@@ -150,19 +136,70 @@ def s_pan_check():
 @step
 def s_alt_orbit_move():
     for i in range(1, 6):
-        ev("MOUSEMOVE", "NOTHING", dx=-i * 20, dy=i * 8, alt=True)
+        ev("MOUSEMOVE", "NOTHING", dx=i * 25, dy=i * 10, alt=True)
 
 
 @step
 def s_alt_orbit_release():
-    ev("LEFTMOUSE", "RELEASE", dx=-100, dy=40, alt=True)
+    ev("LEFTMOUSE", "RELEASE", dx=125, dy=50, alt=True)
 
 
 @step
 def s_alt_orbit_check():
-    d = r3d().view_rotation.rotation_difference(STATE["rot"]).angle
-    check(d > 0.05, f"Alt + left drag orbits ({d:.3f} rad)")
-    STATE["dist"] = r3d().view_distance
+    r = r3d()
+    loc3, rot3, dist3 = STATE["k3"]
+    check((r.view_location - loc3).length < 1e-4 and r.view_rotation.rotation_difference(rot3).angle < 1e-4
+          and abs(r.view_distance - dist3) < 1e-4, "3 behaves identically to Alt+LMB (orbit)")
+    # Now compare 1 vs Alt+MMB (pan)
+    r.view_location, r.view_rotation, r.view_distance = STATE["base"][0].copy(), STATE["base"][1].copy(), STATE["base"][2]
+    r.update()
+    ev("MOUSEMOVE", "NOTHING")
+    ev("ONE", "PRESS")
+
+
+@step
+def s_pan1_move():
+    for i in range(1, 6):
+        ev("MOUSEMOVE", "NOTHING", dx=i * 20, dy=i * 10)
+
+
+@step
+def s_pan1_release():
+    ev("ONE", "RELEASE", dx=100, dy=50)
+
+
+@step
+def s_pan1_check():
+    r = r3d()
+    STATE["k1"] = (r.view_location.copy(), r.view_rotation.copy(), r.view_distance)
+    d = (r.view_location - STATE["base"][0]).length
+    check(d > 0.01, f"hold 1 + move pans ({d:.3f})")
+    r.view_location, r.view_rotation, r.view_distance = STATE["base"][0].copy(), STATE["base"][1].copy(), STATE["base"][2]
+    r.update()
+    ev("MOUSEMOVE", "NOTHING")
+    ev("MIDDLEMOUSE", "PRESS", alt=True)
+
+
+@step
+def s_pan_move():
+    for i in range(1, 6):
+        ev("MOUSEMOVE", "NOTHING", dx=i * 20, dy=i * 10, alt=True)
+
+
+@step
+def s_pan_release():
+    ev("MIDDLEMOUSE", "RELEASE", dx=100, dy=50, alt=True)
+
+
+@step
+def s_pan_check():
+    r = r3d()
+    loc1, rot1, dist1 = STATE["k1"]
+    check((r.view_location - loc1).length < 1e-4 and r.view_rotation.rotation_difference(rot1).angle < 1e-4
+          and abs(r.view_distance - dist1) < 1e-4, "1 behaves identically to Alt+MMB (pan)")
+    # Now compare 2 vs Alt+RMB (zoom)
+    r.view_location, r.view_rotation, r.view_distance = STATE["base"][0].copy(), STATE["base"][1].copy(), STATE["base"][2]
+    r.update()
     ev("MOUSEMOVE", "NOTHING")
     ev("TWO", "PRESS")
 
@@ -170,19 +207,44 @@ def s_alt_orbit_check():
 @step
 def s_zoom_move():
     for i in range(1, 6):
-        ev("MOUSEMOVE", "NOTHING", dx=i * 20, dy=i * 20)
+        ev("MOUSEMOVE", "NOTHING", dx=i * 20, dy=-i * 10)
 
 
 @step
 def s_zoom_release():
-    ev("TWO", "RELEASE", dx=100, dy=100)
+    ev("TWO", "RELEASE", dx=100, dy=-50)
 
 
 @step
 def s_zoom_check():
-    d = abs(r3d().view_distance - STATE["dist"])
-    check(d > 0.01, f"hold 2 + move zooms ({d:.3f})")
-    STATE["dist"] = r3d().view_distance
+    r = r3d()
+    STATE["k2"] = (r.view_location.copy(), r.view_rotation.copy(), r.view_distance)
+    d = (r.view_location - STATE["base"][0]).length
+    check(d > 0.01, f"hold 2 + move raycast-zooms ({d:.3f})")
+    r.view_location, r.view_rotation, r.view_distance = STATE["base"][0].copy(), STATE["base"][1].copy(), STATE["base"][2]
+    r.update()
+    ev("MOUSEMOVE", "NOTHING")
+    ev("RIGHTMOUSE", "PRESS", alt=True)
+
+
+@step
+def s_alt_zoom_move():
+    for i in range(1, 6):
+        ev("MOUSEMOVE", "NOTHING", dx=i * 20, dy=-i * 10, alt=True)
+
+
+@step
+def s_alt_zoom_release():
+    ev("RIGHTMOUSE", "RELEASE", dx=100, dy=-50, alt=True)
+
+
+@step
+def s_alt_zoom_check():
+    r = r3d()
+    loc2, rot2, dist2 = STATE["k2"]
+    check((r.view_location - loc2).length < 1e-4 and r.view_rotation.rotation_difference(rot2).angle < 1e-4
+          and abs(r.view_distance - dist2) < 1e-4, "2 behaves identically to Alt+RMB (zoom)")
+    STATE["dist"] = r.view_distance
     ev("MOUSEMOVE", "NOTHING")
     press("F2")
 

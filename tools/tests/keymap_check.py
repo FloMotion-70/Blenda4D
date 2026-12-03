@@ -64,12 +64,12 @@ mac = sys.platform == "darwin"
 CMD = {"oskey": True} if mac else {"ctrl": True}
 
 WANT = [
-    ("3D View", "view3d.rotate", "LEFTMOUSE", {"alt": True}),
-    ("3D View", "view3d.move", "MIDDLEMOUSE", {"alt": True}),
-    ("3D View", "view3d.zoom", "RIGHTMOUSE", {"alt": True}),
-    ("3D View", "view3d.move", "ONE", {}),
-    ("3D View", "view3d.zoom", "TWO", {}),
-    ("3D View", "view3d.rotate", "THREE", {}),
+    ("3D View", "blenda4d.raycast_navigation", "LEFTMOUSE", {"alt": True}),
+    ("3D View", "blenda4d.raycast_navigation", "MIDDLEMOUSE", {"alt": True}),
+    ("3D View", "blenda4d.raycast_navigation", "RIGHTMOUSE", {"alt": True}),
+    ("3D View", "blenda4d.raycast_navigation", "ONE", {}),
+    ("3D View", "blenda4d.raycast_navigation", "TWO", {}),
+    ("3D View", "blenda4d.raycast_navigation", "THREE", {}),
     ("3D View", "wm.tool_set_by_id", "E", {}),
     ("3D View", "wm.tool_set_by_id", "R", {}),
     ("3D View", "wm.tool_set_by_id", "T", {}),
@@ -108,6 +108,12 @@ for km_name, idname, key, mods in WANT:
     top = first(kc, km_name, key, **mods)
     check(top is not None and top.idname == idname, f"   ...and nothing earlier in {km_name} takes it ({top and top.idname})")
 
+check(find(kc, "3D View", "blenda4d.raycast_navigation", "LEFTMOUSE", alt=True).properties.mode == "ORBIT", "Alt+LMB = raycast ORBIT")
+check(find(kc, "3D View", "blenda4d.raycast_navigation", "MIDDLEMOUSE", alt=True).properties.mode == "PAN", "Alt+MMB = raycast PAN")
+check(find(kc, "3D View", "blenda4d.raycast_navigation", "RIGHTMOUSE", alt=True).properties.mode == "ZOOM", "Alt+RMB = raycast ZOOM")
+check(find(kc, "3D View", "blenda4d.raycast_navigation", "ONE").properties.mode == "PAN", "1 = raycast PAN")
+check(find(kc, "3D View", "blenda4d.raycast_navigation", "TWO").properties.mode == "ZOOM", "2 = raycast ZOOM")
+check(find(kc, "3D View", "blenda4d.raycast_navigation", "THREE").properties.mode == "ORBIT", "3 = raycast ORBIT")
 check(find(kc, "3D View", "wm.tool_set_by_id", "E").properties.name == "builtin.move", "E = Move tool")
 check(find(kc, "3D View", "blenda4d.view_front", "F4") is not None, "F4 = front view")
 # defaults that would answer first in the viewport's mode key maps are gone
@@ -124,6 +130,8 @@ check(find(kc, "3D View", "transform.translate", "G") is not None or
 # Blender switch puts back the key map that was there before
 switch.set_mode(False)
 check(kcs.active.name == before, f"Blender switch restores '{before}' (active: {kcs.active.name})")
+check(find(kcs.addon, "3D View", "blenda4d.raycast_navigation", "LEFTMOUSE", alt=True) is None,
+      "no addon keymap leaks raycast navigation into Blender mode")
 check(keymap.PRESET in [os.path.join(d, f) for d in bpy.utils.preset_paths("keyconfig") for f in os.listdir(d)],
       "preset still listed after the Blender switch (the add-on is still installed)")
 check("Blenda_4D" not in kcs, "Blenda key configuration removed after Blender switch")
