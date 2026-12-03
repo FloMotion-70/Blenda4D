@@ -140,17 +140,33 @@ def prim_handles(ob):
         sized("Size")
     elif k == "figure":
         add("Height", Z * get("Height") * CM / 2, Z, "Height")
-    elif k == "cyc":                                                  # floor from -Length/2 back to the wall at +Length/2
+    elif k == "cyc":
+        from .primitives import cycle_id
+        kind_id = cycle_id("cyc", "Type", get("Type")) if has("Type") else 0
         w, h, ln = get("Width"), get("Height"), get("Length")
-        c = min(get("Curve"), h, ln)
-        add("Width", Vector((w / 2, -ln / 2 + (ln - c) / 2, 0)) * CM, X, "Width")
-        add("Length", -Y * ln * CM / 2, -Y, "Length")
-        add("Height", Vector((0, ln / 2, h)) * CM, Z, "Height", scale=1.0)
-        at = Vector((0, ln / 2 - c, 0)) * CM                          # where the floor starts to bend up
+        d = get("Ceiling Depth") if has("Ceiling Depth") else ln
+        c = min(get("Curve"), h / 2 if kind_id == 2 else h, ln, d if kind_id == 2 else ln)
+        if kind_id == 1:                                              # Round: centre at the origin, the wall Length away
+            back = ln
 
-        def put(new, start, ln=ln, h=h):
-            _pset(mod, "Curve", min(max(ln / 2 - new.dot(R @ Y) / CM, 0.0), h, ln))
-        out.append(Handle("Curve", R @ at, put, axis=R @ -Y, readout=lambda: _cm(get("Curve"))))
+            def put_len(new, start):
+                _pset(mod, "Length", max(new.dot(R @ Y) / CM, 1.0))
+            out.append(Handle("Length", R @ (Vector((0, ln, h / 2)) * CM), put_len, axis=R @ Y, readout=lambda: _cm(get("Length"))))
+        else:                                                         # floor from -Length/2 back to the wall at +Length/2
+            back = ln / 2
+            add("Width", Vector((w / 2, -ln / 2 + (ln - c) / 2, 0)) * CM, X, "Width")
+            add("Length", -Y * ln * CM / 2, -Y, "Length")
+        add("Height", Vector((0, back, h)) * CM, Z, "Height", scale=1.0)
+
+        def put(new, start, back=back, h=h):
+            _pset(mod, "Curve", min(max(back - new.dot(R @ Y) / CM, 0.0), h, ln))
+        out.append(Handle("Curve", R @ (Vector((0, back - c, 0)) * CM), put, axis=R @ -Y, readout=lambda: _cm(get("Curve"))))
+        if kind_id == 2:                                              # the ceiling's front edge
+
+            def put_d(new, start, back=back):
+                _pset(mod, "Ceiling Depth", max(back - new.dot(R @ Y) / CM, 1.0))
+            out.append(Handle("Ceiling Depth", R @ (Vector((0, back - d, h)) * CM), put_d, axis=R @ -Y,
+                              readout=lambda: _cm(get("Ceiling Depth"))))
     return out
 
 

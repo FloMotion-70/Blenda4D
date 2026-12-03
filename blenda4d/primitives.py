@@ -92,10 +92,11 @@ SOCKET = {"FLOAT": "NodeSocketFloat", "INT": "NodeSocketInt", "VECTOR": "NodeSoc
 CYCLES = {
     ("sphere", "Type"): [("Standard", 0), ("Hemisphere", 5), ("Tetrahedron", 1), ("Hexahedron", 2), ("Octahedron", 3), ("Icosahedron", 4)],
     ("platonic", "Type"): [("Tetra", 0), ("Hexa", 1), ("Octa", 2), ("Dodeca", 3), ("Icosa", 4), ("Bucky", 5)],
+    ("cyc", "Type"): cyc_desc.TYPES,
     ("landscape", "Noise Type"): [("fBM", 0), ("Multifractal", 1), ("Hybrid Multifractal", 2), ("Ridged Multifractal", 3), ("Hetero Terrain", 4)],
 }
 NOISE_TYPES = ("FBM", "MULTIFRACTAL", "HYBRID_MULTIFRACTAL", "RIDGED_MULTIFRACTAL", "HETERO_TERRAIN")
-GROUP_VERSIONS = {"landscape": 2, "cube": 4, "pyramid": 2, "oiltank": 2, "cylinder": 2, "tube": 2, "cone": 2}
+GROUP_VERSIONS = {"cyc": 2, "landscape": 2, "cube": 4, "pyramid": 2, "oiltank": 2, "cylinder": 2, "tube": 2, "cone": 2}
 FILLET_KINDS = ("cube", "cylinder", "tube", "cone")
 EXTRA_FILLET = "Extra Fillet"   # hidden input: a Bevel deformer's amount, added to the fillet (bevel.py)    # raised when a generator's nodes change meaning
 AXES = [("+X", 0), ("-X", 1), ("+Y", 2), ("-Y", 3), ("+Z", 4), ("-Z", 5)]      # Orientation
@@ -620,30 +621,12 @@ def _upgrade_group(kind, version):
 
 
 def _cyc(nodes, links, o):
-    """Cyc Wall (cyc_desc.py): one grid whose rows follow the profile - floor, quarter-circle Curve, wall - so the bend
-    is seamless. Blender axes: width X, depth Y (shown Z), height Z (shown Y); the floor's front edge at -Length/2."""
+    """Cyc Wall (cyc_desc.py): one grid whose rows follow the profile, so every bend is seamless. Rows run floor, Curve
+    (a quarter circle), wall, and for Floor and Ceiling a second quarter circle and the ceiling. Blender axes: width X,
+    depth Y (shown Z), height Z (shown Y); the floor's front edge at -Length/2. Round turns the profile about the floor's
+    front edge (the circle's centre, at the origin) by Angle, the wall Length away."""
     def m(op, a, b=None):
         return _math(nodes, op, a, b, links)
-    fs, cs, ws = (m("MAXIMUM", o[k], 1.0) for k in ("Floor Segments", "Curve Segments", "Wall Segments"))
-    rows = m("ADD", m("ADD", fs, cs), ws)                                         # row count - 1
-    W, H, L = _cm(nodes, links, o["Width"]), _cm(nodes, links, o["Height"]), _cm(nodes, links, o["Length"])
-    R = m("MINIMUM", _cm(nodes, links, o["Curve"]), m("MINIMUM", H, L))           # the curve fits inside the floor and wall
-    grid = nodes.new("GeometryNodeMeshGrid")
-    links.new(W, grid.inputs["Size X"]); grid.inputs["Size Y"].default_value = 1.0
-    links.new(_segs(nodes, links, o["Width Segments"]), grid.inputs["Vertices X"])
-    links.new(m("ADD", rows, 1.0), grid.inputs["Vertices Y"])
-    pos = nodes.new("GeometryNodeInputPosition").outputs[0]
-    sep = nodes.new("ShaderNodeSeparateXYZ"); links.new(pos, sep.inputs[0])
-    r = m("ROUND", m("MULTIPLY", m("ADD", sep.outputs["Y"], 0.5), rows))        # this vertex's profile row
-    front, back = m("MULTIPLY", L, -0.5), m("MULTIPLY", L, 0.5)
-    # floor: front edge to the start of the curve
-    y_floor = m("ADD", front, m("MULTIPLY", m("DIVIDE", r, fs), m("SUBTRACT", L, R)))
-    # curve: a quarter circle about (back - R, R)
-    a = m("MULTIPLY", m("DIVIDE", m("SUBTRACT", r, fs), cs), 1.5707963267948966)
-    y_arc = m("ADD", m("SUBTRACT", back, R), m("MULTIPLY", R, m("SINE", a)))
-    z_arc = m("SUBTRACT", R, m("MULTIPLY", R, m("COSINE", a)))
-    # wall: top of the curve to Height
-    z_wall = m("ADD", R, m("MULTIPLY", m("DIVIDE", m("SUBTRACT", r, m("ADD", fs, cs)), ws), m("SUBTRACT", H, R)))
 
     def pick(cond, yes, no):
         sw = nodes.new("GeometryNodeSwitch"); sw.input_type = "FLOAT"
@@ -654,14 +637,60 @@ def _cyc(nodes, links, o):
             else:
                 sw.inputs[key].default_value = v
         return sw.outputs[0]
+    t = o["Type"]
+    ceil = m("COMPARE", t, 2.0); ceil.node.inputs[2].default_value = 0.5        # 1.0 for Floor and Ceiling
+    rnd = m("COMPARE", t, 1.0); rnd.node.inputs[2].default_value = 0.5          # 1.0 for Round
+    fs, cs, ws = (m("MAXIMUM", o[k], 1.0) for k in ("Floor Segments", "Curve Segments", "Wall Segments"))
+    s1 = m("ADD", fs, cs)
+    s2 = m("ADD", s1, ws)
+    s3 = m("ADD", s2, cs)
+    rows = pick(ceil, m("ADD", s3, fs), s2)                                    # row count - 1
+    W, H, L = _cm(nodes, links, o["Width"]), _cm(nodes, links, o["Height"]), _cm(nodes, links, o["Length"])
+    D = _cm(nodes, links, o["Ceiling Depth"])
+    room = pick(ceil, m("MULTIPLY", H, 0.5), H)                                # a ceiling curve needs its own room
+    R = m("MINIMUM", _cm(nodes, links, o["Curve"]), m("MINIMUM", room, m("MINIMUM", L, pick(ceil, D, L))))
+    grid = nodes.new("GeometryNodeMeshGrid")
+    links.new(W, grid.inputs["Size X"]); grid.inputs["Size Y"].default_value = 1.0
+    around = m("MAXIMUM", o["Width Segments"], m("CEIL", m("DIVIDE", o["Angle"], 6.0)))    # Round: one at least every 6 deg
+    links.new(m("ADD", pick(rnd, around, o["Width Segments"]), 1.0), grid.inputs["Vertices X"])
+    links.new(m("ADD", rows, 1.0), grid.inputs["Vertices Y"])
+    pos = nodes.new("GeometryNodeInputPosition").outputs[0]
+    sep = nodes.new("ShaderNodeSeparateXYZ"); links.new(pos, sep.inputs[0])
+    r = m("ROUND", m("MULTIPLY", m("ADD", sep.outputs["Y"], 0.5), rows))        # this vertex's profile row
+    front, back = m("MULTIPLY", L, -0.5), m("MULTIPLY", L, 0.5)
+    quarter = 1.5707963267948966
+    # floor: front edge to the start of the curve
+    y_floor = m("ADD", front, m("MULTIPLY", m("DIVIDE", r, fs), m("SUBTRACT", L, R)))
+    # curve: a quarter circle about (back - R, R)
+    a = m("MULTIPLY", m("DIVIDE", m("SUBTRACT", r, fs), cs), quarter)
+    y_arc = m("ADD", m("SUBTRACT", back, R), m("MULTIPLY", R, m("SINE", a)))
+    z_arc = m("SUBTRACT", R, m("MULTIPLY", R, m("COSINE", a)))
+    # wall: top of the curve to Height (with a ceiling: to the start of the top curve)
+    top = pick(ceil, m("SUBTRACT", H, R), H)
+    z_wall = m("ADD", R, m("MULTIPLY", m("DIVIDE", m("SUBTRACT", r, s1), ws), m("SUBTRACT", top, R)))
+    # top curve: a quarter circle about (back - R, H - R), from the wall forward into the ceiling
+    b = m("MULTIPLY", m("DIVIDE", m("SUBTRACT", r, s2), cs), quarter)
+    y_top = m("ADD", m("SUBTRACT", back, R), m("MULTIPLY", R, m("COSINE", b)))
+    z_top = m("ADD", m("SUBTRACT", H, R), m("MULTIPLY", R, m("SINE", b)))
+    # ceiling: from the top curve forward to Ceiling Depth from the wall
+    y_ceil = m("SUBTRACT", m("SUBTRACT", back, R), m("MULTIPLY", m("DIVIDE", m("SUBTRACT", r, s3), fs), m("SUBTRACT", D, R)))
+    past = lambda edge: m("GREATER_THAN", r, m("ADD", edge, 0.5))           # noqa: E731
     on_floor = m("LESS_THAN", r, m("ADD", fs, 0.5))
-    on_wall = m("GREATER_THAN", r, m("ADD", m("ADD", fs, cs), 0.5))
-    y = pick(on_floor, y_floor, pick(on_wall, back, y_arc))
-    z = pick(on_floor, 0.0, pick(on_wall, z_wall, z_arc))
+    y = pick(on_floor, y_floor, pick(past(s3), y_ceil, pick(past(s2), y_top, pick(past(s1), back, y_arc))))
+    z = pick(on_floor, 0.0, pick(past(s3), H, pick(past(s2), z_top, pick(past(s1), z_wall, z_arc))))
+    # Round: the profile's distance from the front edge becomes the distance from the centre, X the angle
+    d = m("SUBTRACT", y, front)
+    ang = m("MULTIPLY", m("DIVIDE", sep.outputs["X"], m("MAXIMUM", W, 1e-6)),
+            m("MULTIPLY", m("MINIMUM", m("MAXIMUM", o["Angle"], 1.0), 360.0), 0.017453292519943295))
+    x = pick(rnd, m("MULTIPLY", d, m("SINE", ang)), sep.outputs["X"])
+    y = pick(rnd, m("MULTIPLY", d, m("COSINE", ang)), y)
     xyz = nodes.new("ShaderNodeCombineXYZ")
-    links.new(sep.outputs["X"], xyz.inputs["X"]); links.new(y, xyz.inputs["Y"]); links.new(z, xyz.inputs["Z"])
+    links.new(x, xyz.inputs["X"]); links.new(y, xyz.inputs["Y"]); links.new(z, xyz.inputs["Z"])
     sp = nodes.new("GeometryNodeSetPosition"); links.new(grid.outputs["Mesh"], sp.inputs["Geometry"]); links.new(xyz.outputs[0], sp.inputs["Position"])
-    return sp.outputs["Geometry"]
+    merge = nodes.new("GeometryNodeMergeByDistance")                     # Round: the centre, and a full circle's seam
+    links.new(sp.outputs["Geometry"], merge.inputs["Geometry"]); merge.inputs["Distance"].default_value = 1e-5
+    links.new(rnd, merge.inputs["Selection"]) if "Selection" in merge.inputs else None
+    return merge.outputs["Geometry"]
 
 
 def _polar_grid(nodes, links, r_in, r_out, radial_segs, rot_segs):

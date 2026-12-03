@@ -1387,8 +1387,13 @@ def page_primitive(col, ob, kind):
         except KeyError:
             continue
         values[sname] = (owner, attr)
+    only = {}
+    if kind == "cyc" and "Type" in values:                             # rows only one Cyc Wall type uses
+        from . import cyc_desc
+        tid = primitives.cycle_id(kind, "Type", getattr(*values["Type"]))
+        only = {n: tid in ids for n, ids in cyc_desc.ONLY.items()} if tid is not None else {}
     for sname, stype, _default, _key in primitives.PRIMS[kind][2]:
-        if sname not in values:
+        if sname not in values or only.get(sname) is False:
             continue
         owner, attr = values[sname]
         row = col.row(align=True)
