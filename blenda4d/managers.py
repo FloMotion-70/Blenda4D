@@ -20,7 +20,7 @@ TYPE_LABEL = {"MESH": "Polygon Object", "CURVE": "Spline", "FONT": "Text Spline 
 PRIM_ICON = {"cube": "MESH_CUBE", "sphere": "MESH_UVSPHERE", "cylinder": "MESH_CYLINDER", "plane": "MESH_PLANE", "disc": "MESH_CIRCLE",
              "cone": "MESH_CONE", "torus": "MESH_TORUS", "pyramid": "MESH_CONE", "tube": "MESH_CYLINDER", "oiltank": "MESH_CAPSULE",
              "capsule": "MESH_CAPSULE", "platonic": "MESH_ICOSPHERE", "relief": "IMAGE_DATA", "landscape": "RNDCURVE",
-             "figure": "ARMATURE_DATA", "bezier": "SURFACE_NSURFACE", "cyc": "MESH_GRID"}
+             "figure": "ARMATURE_DATA", "teapot": "MESH_MONKEY", "bezier": "SURFACE_NSURFACE", "cyc": "MESH_GRID"}
 
 
 def type_icon(ob):

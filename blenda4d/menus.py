@@ -154,7 +154,7 @@ MAIN = {
                item("Tube", "blenda4d.add_primitive", "MESH_CYLINDER", kind="tube"), item("Capsule", "blenda4d.add_primitive", "MESH_CAPSULE", kind="capsule"),
                item("Oil Tank", "blenda4d.add_primitive", "MESH_CAPSULE", kind="oiltank"), item("Platonic", "blenda4d.add_primitive", "MESH_ICOSPHERE", kind="platonic"),
                item("Landscape", "blenda4d.add_primitive", "RNDCURVE", kind="landscape"), item("Relief", "blenda4d.add_primitive", "IMAGE_DATA", kind="relief"),
-               item("Figure", "blenda4d.add_primitive", "ARMATURE_DATA", kind="figure"), item("Bezier", "blenda4d.add_primitive", "SURFACE_NSURFACE", kind="bezier"),
+               item("Figure", "blenda4d.add_primitive", "ARMATURE_DATA", kind="figure"), item("Teapot", "blenda4d.add_primitive", "MESH_MONKEY", kind="teapot"), item("Bezier", "blenda4d.add_primitive", "SURFACE_NSURFACE", kind="bezier"),
                item("Cyc Wall", "blenda4d.add_primitive", "MESH_GRID", kind="cyc"), SEP,
                item("Spline", "curve.primitive_bezier_curve_add", "CURVE_BEZCURVE"), item("Circle", "curve.primitive_bezier_circle_add", "CURVE_BEZCIRCLE"),
                item("Text", "object.text_add", "OUTLINER_OB_FONT"), SEP,

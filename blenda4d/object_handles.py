@@ -140,6 +140,9 @@ def prim_handles(ob):
         sized("Size")
     elif k == "figure":
         add("Height", Z * get("Height") * CM / 2, Z, "Height")
+    elif k == "teapot":                                               # the body's widest point is 0.45 Radius up
+        r = get("Radius")
+        add("Radius", Vector((0, r, r * 0.45)) * CM, Y, "Radius", scale=1.0)
     elif k == "cyc":
         from .primitives import cycle_id
         kind_id = cycle_id("cyc", "Type", get("Type")) if has("Type") else 0

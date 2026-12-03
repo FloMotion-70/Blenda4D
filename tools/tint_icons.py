@@ -211,6 +211,19 @@ OWN = {"world__environment": (
     '<path d="M1.3 14.6 H10.4 M5.6 1.4 H14.7" stroke-width="1.15"/>'
     '<path d="M2.75 12.7 H11.85 M4.6 9.6 H13.7 M5.6 5.2 H14.7" stroke-width="0.6" stroke-opacity="0.6"/>'
     '</g></svg>'),
+       # Teapot: the Utah teapot side on, spout to the right (the slot is Blender's monkey icon, never shown)
+       "mesh_monkey__shapes": (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><defs><linearGradient id="g" x1="0.2" y1="0" x2="0.8" y2="1">'
+    '<stop offset="0" stop-color="{c}" stop-opacity="0.55"/><stop offset="1" stop-color="{c}" stop-opacity="0.08"/></linearGradient>'
+    '</defs><g fill="none" stroke="{c}" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M4.3 6.4 Q3.2 9.6 4.6 12.2 Q5.4 13.6 8 13.6 Q10.6 13.6 11.4 12.2 Q12.8 9.6 11.7 6.4 Z" fill="url(#g)" stroke="none"/>'
+    '<path d="M4.3 6.4 Q3.2 9.6 4.6 12.2 Q5.4 13.6 8 13.6 Q10.6 13.6 11.4 12.2 Q12.8 9.6 11.7 6.4 Z" stroke-width="1.15"/>'
+    '<path d="M4.9 6.4 Q5.6 4.5 8 4.5 Q10.4 4.5 11.1 6.4" stroke-width="1.0"/>'
+    '<path d="M7.1 4.4 Q7.1 3 8 3 Q8.9 3 8.9 4.4" stroke-width="0.9"/>'
+    '<path d="M4.1 7.6 Q1.2 7.2 1.3 9.4 Q1.5 11.3 4.2 11.4" stroke-width="1.0"/>'
+    '<path d="M12.1 10.4 Q13.6 9.8 14.1 6.6 L15 5.9" stroke-width="1.0"/>'
+    '<path d="M4 9.4 H12" stroke-width="0.6" stroke-opacity="0.6"/>'
+    '</g></svg>'),
        # Text: a capital T (Blender's text icon is a lower-case a)
        "outliner_ob_font__text": (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="{c}" d="M2 1.6 H14 V5.2 H12.9 '

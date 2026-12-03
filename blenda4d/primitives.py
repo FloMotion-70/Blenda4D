@@ -76,6 +76,9 @@ PRIMS = {
         ("Noise Type", "INT", 1, 'landscape.noise_type'), ("Noise Scale", "FLOAT", 2.0, 'landscape.noise_scale'), ("Lacunarity", "FLOAT", 2.0, 'landscape.lacunarity'),
         ("Distortion", "FLOAT", 0.0, 'landscape.distortion'), ("Offset", "FLOAT", 0.0, 'landscape.offset'), ("Gain", "FLOAT", 1.0, 'landscape.gain'),
     ]),
+    "teapot": ("teapot", "Teapot", [("Radius", "FLOAT", 100.0, 'teapot.radius'), ("Segments", "INT", 8, 'teapot.segments'),
+                                    ("Body", "BOOL", True, 'teapot.body'), ("Lid", "BOOL", True, 'teapot.lid'),
+                                    ("Handle", "BOOL", True, 'teapot.handle'), ("Spout", "BOOL", True, 'teapot.spout')]),
     "figure": ("figure", "Figure", [("Height", "FLOAT", 180.0, 'figure.height'), ("Segments", "INT", 14, 'figure.segments')]),
     "bezier": ("bezier", "Bezier", [
         ("Subdivision X", "INT", 24, 'bezier.subdivision_x'), ("Subdivision Y", "INT", 24, 'bezier.subdivision_y'),
@@ -554,6 +557,8 @@ def ensure_group(kind):
         out = _relief(nodes, links, o)
     elif kind == "figure":
         out = _figure(nodes, links, o)
+    elif kind == "teapot":
+        out = _teapot(nodes, links, o)
     elif kind == "bezier":
         n = nodes.new("GeometryNodeMeshGrid")
         n.inputs["Size X"].default_value = 4.0                       # 400 cm control net
@@ -1159,6 +1164,67 @@ def _figure(nodes, links, o):
         links.new(tr.outputs[0], t.inputs["Translation"])
         links.new(t.outputs["Geometry"], join.inputs[0])
     return join.outputs[0]
+
+
+def _teapot(nodes, links, o):
+    """The Utah teapot (teapot_data.py): 32 Bezier patches, each a Segments x Segments grid, welded at the seams.
+    Radius is the body's; the teapot stands on the origin with the spout along +X."""
+    from .teapot_data import PATCHES, BODY, RIM, BOTTOM, HANDLE, SPOUT, LID
+    m = lambda op, a, b=None: _math(nodes, op, a, b, links)
+
+    def vec(op, a, b):
+        n = nodes.new("ShaderNodeVectorMath"); n.operation = op
+        links.new(a, n.inputs[0]); links.new(b, n.inputs["Scale"] if op == "SCALE" else n.inputs[1])
+        return n.outputs[0]
+    side = m("ADD", m("MAXIMUM", o["Segments"], 1.0), 1.0)               # vertices along a patch edge
+    grid = nodes.new("GeometryNodeMeshGrid")                             # one patch: u, v from 0 to 1 = x, y + 0.5
+    grid.inputs["Size X"].default_value = grid.inputs["Size Y"].default_value = 1.0
+    links.new(side, grid.inputs["Vertices X"]); links.new(side, grid.inputs["Vertices Y"])
+    pts = nodes.new("GeometryNodePoints"); pts.inputs["Count"].default_value = len(PATCHES)
+    inst = nodes.new("GeometryNodeInstanceOnPoints")
+    links.new(pts.outputs[0], inst.inputs["Points"]); links.new(grid.outputs["Mesh"], inst.inputs["Instance"])
+    real = nodes.new("GeometryNodeRealizeInstances"); links.new(inst.outputs[0], real.inputs[0])
+    idx = nodes.new("GeometryNodeInputIndex").outputs[0]
+    patch = m("FLOOR", m("DIVIDE", m("ADD", idx, 0.5), m("MULTIPLY", side, side)))      # this vertex's patch
+    sep = nodes.new("ShaderNodeSeparateXYZ"); links.new(nodes.new("GeometryNodeInputPosition").outputs[0], sep.inputs[0])
+
+    def bernstein(t):                                                   # the four cubic Bezier weights at t
+        a = m("SUBTRACT", 1.0, t)
+        return (m("POWER", a, 3.0), m("MULTIPLY", m("MULTIPLY", t, m("MULTIPLY", a, a)), 3.0),
+                m("MULTIPLY", m("MULTIPLY", m("MULTIPLY", t, t), a), 3.0), m("POWER", t, 3.0))
+    bu, bv = bernstein(m("ADD", sep.outputs["X"], 0.5)), bernstein(m("ADD", sep.outputs["Y"], 0.5))
+    acc = None
+    for r in range(4):
+        for c in range(4):
+            sw = nodes.new("GeometryNodeIndexSwitch")                   # control point r, c of this vertex's patch
+            sw.data_type = "VECTOR"
+            while len(sw.index_switch_items) < len(PATCHES):
+                sw.index_switch_items.new()
+            links.new(patch, sw.inputs[0])
+            for k, cps in enumerate(PATCHES):
+                sw.inputs[k + 1].default_value = cps[r * 4 + c]
+            term = vec("SCALE", sw.outputs[0], m("MULTIPLY", bv[r], bu[c]))
+            acc = term if acc is None else vec("ADD", acc, term)
+    setp = nodes.new("GeometryNodeSetPosition")
+    links.new(real.outputs[0], setp.inputs["Geometry"]); links.new(acc, setp.inputs["Position"])
+
+    def within(rng):
+        return m("MULTIPLY", m("GREATER_THAN", patch, rng.start - 0.5), m("LESS_THAN", patch, rng.stop - 0.5))
+    drop = None
+    for parts, flag in (((RIM, BODY, BOTTOM), "Body"), ((LID,), "Lid"), ((HANDLE,), "Handle"), ((SPOUT,), "Spout")):
+        sel = None
+        for rng in parts:
+            sel = within(rng) if sel is None else m("ADD", sel, within(rng))
+        off = m("MULTIPLY", sel, m("SUBTRACT", 1.0, o[flag]))           # this part, switched off
+        drop = off if drop is None else m("ADD", drop, off)
+    dele = nodes.new("GeometryNodeDeleteGeometry"); dele.domain = "POINT"
+    links.new(setp.outputs[0], dele.inputs["Geometry"]); links.new(m("GREATER_THAN", drop, 0.5), dele.inputs["Selection"])
+    weld = nodes.new("GeometryNodeMergeByDistance"); weld.inputs["Distance"].default_value = 1e-4
+    links.new(dele.outputs[0], weld.inputs["Geometry"])
+    size = nodes.new("GeometryNodeTransform")
+    links.new(weld.outputs[0], size.inputs["Geometry"])
+    links.new(m("MULTIPLY", _cm(nodes, links, o["Radius"]), 0.5), size.inputs["Scale"])   # the data's body is 2 in radius
+    return size.outputs[0]
 
 
 PHONG_ANGLE = "Phong Angle"
