@@ -56,6 +56,7 @@ class State:
         self.jobs, self.selected, self.active, self.anchor = [], set(), None, None
         self.running, self.proc, self.current = False, None, None
         self.probes = {}                         # job id -> Popen of its probe
+        self.list_file = None                    # jobs.json path from the last save, used when quitting
         self.prefs = dict(PREFS_DEFAULT)
         self.next_id = 1
         self.compact = False
@@ -101,11 +102,17 @@ def save():
     except (AttributeError, RuntimeError):     # while Blender is drawing, or closing: the next change syncs
         pass
     os.makedirs(folder(), exist_ok=True)
+    S.list_file = list_path()                   # remembered for quitting, when Blender can no longer be asked
+    _write(S.list_file)
+
+
+def _write(path):
+    """Write the job list. Pure Python: it also runs while Blender quits, after its data is freed."""
     keep = [{k: v for k, v in j.items() if k != "log_lines"} for j in S.jobs]
-    tmp = list_path() + ".tmp"
+    tmp = path + ".tmp"
     with open(tmp, "w") as f:
         json.dump({"jobs": keep, "prefs": S.prefs, "next_id": S.next_id, "compact": S.compact}, f)
-    os.replace(tmp, list_path())
+    os.replace(tmp, path)
 
 
 def load():
@@ -419,10 +426,12 @@ def _at_exit():
         j = job(S.current)
         if j:
             j["status"], j["message"] = "stopped", "Stopped when Blenda closed"
-        try:
-            save()
-        except OSError:
-            pass
+        # Never save() here: it reads Blender's windows, which are already freed, and Blender crashed on quit.
+        if S.list_file:
+            try:
+                _write(S.list_file)
+            except OSError:
+                pass
 
 
 # --- commands ---------------------------------------------------------------------------------------------------------
