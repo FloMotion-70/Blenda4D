@@ -650,6 +650,10 @@ CREATE_GROUPS = (
     ("fields", [(n, i, None, {}) for n, i in (("Linear Field", "FORCE_FORCE"), ("Spherical Field", "FORCE_FORCE"),
                 ("Box Field", "FORCE_FORCE"), ("Random Field", "FORCE_TURBULENCE"))]),
     None,
+    ("particles", [(n, i, None, {}) for n, i in (("Basic Emitter", "PARTICLES"), ("Particle Group", "PARTICLE_POINT"),
+                   ("Gravity", "FORCE_FORCE"), ("Turbulence", "FORCE_TURBULENCE"), ("Friction", "FORCE_DRAG"),
+                   ("Color Mapper", "COLOR"))]),
+    None,
     ("environment", [(n, i, None, {}) for n, i in (("Sky", "WORLD"), ("Floor", "MESH_PLANE"), ("Background", "IMAGE_BACKGROUND"))]),
     ("camera", [("Camera", "OUTLINER_OB_CAMERA", "object.camera_add", {})]),
     ("lights", [("Area Light", "LIGHT_AREA", "object.light_add", {"type": "AREA"}),
@@ -701,7 +705,8 @@ GROUP_TIPS = {"null": "Empty objects that hold and move other objects", "splines
               "shapes": "Ready-made spline shapes", "text": "Text objects: a text spline, or MoText", "generators": "Objects that build geometry from their children",
               "volume": "Volume objects", "moclone": "Clone objects in arrays, grids and patterns",
               "deformers": "Objects that bend, twist and shape their parent", "effectors": "Objects that move clones",
-              "fields": "Areas that limit where an effect works", "environment": "Floor, sky and background",
+              "fields": "Areas that limit where an effect works",
+              "particles": "Particles: emitters, groups, forces and mappers", "environment": "Floor, sky and background",
               "camera": "Cameras", "lights": "Lights"}
 
 

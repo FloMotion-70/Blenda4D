@@ -1,0 +1,611 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Particles: emitters, Particle Groups, forces and mappers in the Object Manager (Simulate menu).
+
+How it works, as users expect it:
+- An emitter only sets how a particle starts: where it is born, how fast and which way it goes, how long it lives,
+  its radius and colour. Making the first emitter makes a Particle Group too and links the emitter to it.
+- A Particle Group holds the particles. It is a mesh object with one Geometry Nodes simulation (particles_nodes.py)
+  built from the emitters linked to it and the forces and mappers that act on it.
+- Forces and mappers change the particles every frame, top to bottom in Object Manager order. At the top level they act
+  on every group; under a Particle Group they act on that group only. A mapper above an emitter acts one frame late, as
+  the particles that emitter makes don't exist yet when it runs.
+- Particles draw as dots in the viewport and render as spheres of their radius; their colour is the "color" attribute,
+  which the group's material reads and any material can read with an Attribute node.
+sync() runs after scene updates and builds a group's nodes again only when its stages change."""
+import math
+
+import bpy
+import gpu
+from gpu_extras.batch import batch_for_shader
+from mathutils import Vector
+
+from . import kinds
+from . import particles_nodes as pn
+
+GROUP = "pt_group"
+EMITTER = "pt_emitter"
+FORCES = ("pt_gravity", "pt_turbulence", "pt_friction")
+MAPPERS = ("pt_colormapper",)
+MOD = "Blenda Particles"
+LABELS = {"pt_emitter": "Basic Emitter", "pt_group": "Particle Group", "pt_gravity": "Gravity",
+          "pt_turbulence": "Turbulence", "pt_friction": "Friction", "pt_colormapper": "Color Mapper"}
+TIPS = {"pt_emitter": "Makes particles: where they are born, how fast and which way they go, how long they live",
+        "pt_group": "Holds particles: emitters linked to it fill it, forces and mappers under it act only on it",
+        "pt_gravity": "Pulls particles down (along the Gravity object's -Y), faster and faster",
+        "pt_turbulence": "Pushes particles around in a swirling noise",
+        "pt_friction": "Slows particles down, as air does: it tames turbulence",
+        "pt_colormapper": "Colours particles from a gradient, by their age or their speed"}
+ICONS = {"pt_emitter": "PARTICLES", "pt_group": "PARTICLE_POINT", "pt_gravity": "FORCE_FORCE",
+         "pt_turbulence": "FORCE_TURBULENCE", "pt_friction": "FORCE_DRAG", "pt_colormapper": "COLOR"}
+ORDER = ("pt_emitter", "pt_group", "pt_gravity", "pt_turbulence", "pt_friction", "pt_colormapper")
+
+
+def kind(ob):
+    k = ob.get("b4d_type") if ob is not None else None
+    return k if k in LABELS else None
+
+
+def enabled(ob):
+    return bool(ob.get("_b4d_enabled", True)) and not ob.hide_viewport
+
+
+# --- settings ------------------------------------------------------------------------------------------------------
+
+def _live(self, context):
+    """A changed value reaches the particles through its driver; the simulation starts over from its first frame."""
+    for g in groups(context.scene):
+        g.update_tag()
+
+
+def _rebuild(self, context):
+    """A changed mode changes the group's nodes: the next sync builds them again."""
+    for g in groups(bpy.context.scene):
+        g["b4d_pt_sig"] = []
+    sync(bpy.context.scene)
+
+
+def _material(self, context):
+    """A new Render mode builds the group's material again; the simulation keeps its cache."""
+    if kind(self) == GROUP:
+        pn.material(self)
+
+
+def _props():
+    O, P = bpy.types.Object, bpy.props
+    live, rb = dict(update=_live), dict(update=_rebuild)
+    # emitter: Emission
+    O.b4d_pe_group = P.PointerProperty(name="Group", type=bpy.types.Object, poll=lambda s, o: kind(o) == GROUP, **rb,
+                                       description="The Particle Group this emitter fills")
+    O.b4d_pe_mode = P.EnumProperty(name="Emission Mode", items=[
+        ("CONSTANT", "Constant", "A steady stream: Rate particles every second"),
+        ("SHOT", "Shot", "One burst of Count particles on the Start Frame"),
+        ("PULSE", "Pulse", "A burst of Count particles every Interval frames from the Start Frame")], default="CONSTANT", **rb)
+    O.b4d_pe_rate = P.FloatProperty(name="Rate", default=100.0, min=0.0, soft_max=100000.0,
+                                    description="Particles made every second (or every frame)", **live)
+    O.b4d_pe_per = P.EnumProperty(name="Rate Per", items=[("FRAME", "Per Frame", "Rate particles every frame"),
+                                                          ("SECOND", "Per Second", "Rate particles every second")],
+                                  default="SECOND", **rb)
+    O.b4d_pe_count = P.IntProperty(name="Count", default=100, min=0, soft_max=100000, description="Particles in each burst", **live)
+    O.b4d_pe_interval = P.IntProperty(name="Interval", default=10, min=1, description="Frames between bursts", **live)
+    O.b4d_pe_start = P.IntProperty(name="Start Frame", default=0, description="The frame emission starts", **live)
+    O.b4d_pe_stop = P.IntProperty(name="Stop Frame", default=0, min=0,
+                                  description="The last frame a Constant emitter makes particles (0: it never stops)", **live)
+    O.b4d_pe_seed = P.IntProperty(name="Seed", default=0, min=0, description="Change it for another random pattern", **live)
+    O.b4d_pe_shape = P.EnumProperty(name="Shape", items=[
+        ("RECTANGLE", "Rectangle", "Particles are born anywhere on a flat rectangle"),
+        ("CIRCLE", "Circle", "Particles are born anywhere on a flat disc"),
+        ("CUBE", "Cube", "Particles are born anywhere inside a box"),
+        ("SPHERE", "Sphere", "Particles are born anywhere inside a ball"),
+        ("POINT", "Point", "Particles are born at the emitter's centre")], default="RECTANGLE", **rb)
+    O.b4d_pe_size = P.FloatVectorProperty(name="Size", size=3, default=(100.0, 100.0, 100.0), min=0.0,
+                                          description="The shape's size in cm (X, Y, Z)", **live)
+    O.b4d_pe_radius = P.FloatProperty(name="Radius", default=50.0, min=0.0, description="The circle's or ball's radius in cm", **live)
+    # emitter: Properties
+    O.b4d_pe_life = P.FloatProperty(name="Lifetime", default=0.0, min=0.0,
+                                    description="Frames a particle lives (0: it lives forever)", **live)
+    O.b4d_pe_life_var = P.FloatProperty(name="Variance", default=0.0, min=0.0,
+                                        description="Spread of lifetimes in frames, half each way (50 with 20: 40 to 60)", **live)
+    O.b4d_pe_speed = P.FloatProperty(name="Speed", default=100.0, min=0.0, description="How fast particles leave, in cm per second", **live)
+    O.b4d_pe_speed_var = P.FloatProperty(name="Variance", default=0.0, min=0.0,
+                                         description="Spread of speeds in cm per second, half each way (100 with 50: 75 to 125)", **live)
+    O.b4d_pe_direction = P.EnumProperty(name="Direction", items=[
+        ("AXIS", "Axis", "Along the emitter's Z axis, spread inside a cone"),
+        ("RADIAL", "Radial", "Outward from the emitter's centre"),
+        ("RANDOM", "Random", "Every way at random")], default="AXIS", **rb)
+    O.b4d_pe_spread = P.FloatProperty(name="Spread", default=0.0, min=0.0, max=math.pi, subtype="ANGLE",
+                                      description="The width of the cone particles leave in", **live)
+    O.b4d_pe_pradius = P.FloatProperty(name="Radius", default=1.0, min=0.0, description="Each particle's radius in cm", **live)
+    O.b4d_pe_pradius_var = P.FloatProperty(name="Variance", default=0.0, min=0.0,
+                                           description="Spread of radii in cm, half each way", **live)
+    O.b4d_pe_color_mode = P.EnumProperty(name="Color", items=[
+        ("CONSTANT", "Constant", "Every particle the Color below"),
+        ("RANDOM", "Random", "A random colour for each particle")], default="CONSTANT", **rb)
+    O.b4d_pe_color = P.FloatVectorProperty(name="Color", subtype="COLOR", size=3, min=0.0, max=1.0,
+                                           default=(0.35, 0.85, 0.35), **live)
+    # group
+    O.b4d_pg_draw = P.EnumProperty(name="Draw", items=[
+        ("DOTS", "Dots", "Every particle as a small dot in the viewport; renders still use its radius"),
+        ("RADIUS", "Draw Radius", "Every particle as a ball of its own radius")], default="DOTS", **rb)
+    O.b4d_pg_render = P.EnumProperty(name="Render", items=[
+        ("SOLID", "Solid", "Every particle a solid ball"),
+        ("SOFT", "Soft", "Every particle a soft ball: solid in the middle, fading to clear at its edge"),
+        ("GLOW", "Glow", "Every particle a soft ball that gives off its own light"),
+        ("VOLUME", "Volume", "The particles become one cloud, as smoke: each fades from its middle to its edge")],
+        default="SOLID", update=_material)
+    O.b4d_pg_density = P.FloatProperty(name="Density", default=5.0, min=0.0, soft_max=100.0,
+                                       description="How thick the cloud is", **live)
+    O.b4d_pg_vol_size = P.FloatProperty(name="Size", default=300.0, min=1.0, soft_max=2000.0, subtype="PERCENTAGE",
+                                        description="Each particle's puff of smoke, as a share of its radius", **live)
+    O.b4d_pg_vol_grow = P.FloatProperty(name="Grow", default=150.0, min=0.0, soft_max=1000.0, subtype="PERCENTAGE",
+                                        description="How much each puff spreads over its life: 100% doubles its radius by the end", **live)
+    O.b4d_pg_voxel = P.FloatProperty(name="Voxel Size", default=2.0, min=0.05, soft_max=20.0,
+                                     description="The cloud's detail, in cm: smaller is finer and slower to render", **live)
+    O.b4d_pg_noise = P.FloatProperty(name="Noise", default=60.0, min=0.0, max=100.0, subtype="PERCENTAGE",
+                                     description="How much a swirling noise breaks the cloud into wisps", **live)
+    O.b4d_pg_noise_scale = P.FloatProperty(name="Noise Scale", default=20.0, min=0.1, soft_max=500.0,
+                                           description="The size of the wisps, in cm", **live)
+    O.b4d_pg_vol_view = P.BoolProperty(name="Show in Viewport", default=False, update=_live,
+                                       description="Show the cloud in the viewport too (slower); off, the viewport shows the particles")
+    O.b4d_pg_falloff = P.FloatProperty(name="Falloff", default=2.0, min=0.05, soft_max=10.0,
+                                       description="How quickly a soft particle fades toward its edge: higher is a smaller, "
+                                                   "softer core, lower holds it solid nearly to the edge", **live)
+    O.b4d_pg_opacity = P.FloatProperty(name="Opacity", default=100.0, min=0.0, max=100.0, subtype="PERCENTAGE",
+                                       description="How solid a soft particle is at its middle", **live)
+    O.b4d_pg_glow = P.FloatProperty(name="Glow", default=2.0, min=0.0, soft_max=50.0,
+                                    description="How bright glowing particles are", **live)
+    O.b4d_pg_dot = P.FloatProperty(name="Dot Size", default=0.5, min=0.01, soft_max=5.0,
+                                   description="How big the dots are in the viewport, in cm", **live)
+    # forces
+    O.b4d_pf_accel = P.FloatProperty(name="Acceleration", default=981.0, description="How hard it pulls, in cm per second per second", **live)
+    O.b4d_pf_strength = P.FloatProperty(name="Strength", default=100.0, description="How hard it pushes, in cm per second per second", **live)
+    O.b4d_pf_scale = P.FloatProperty(name="Scale", default=100.0, min=0.01, description="The size of the swirls, in cm", **live)
+    O.b4d_pf_frequency = P.FloatProperty(name="Frequency", default=1.0, min=0.0, description="How fast the swirls change over time", **live)
+    O.b4d_pf_friction = P.FloatProperty(name="Friction", default=50.0, min=0.0, max=100.0, subtype="PERCENTAGE",
+                                        description="How much of its speed a particle loses every second", **live)
+    # mappers
+    O.b4d_pm_mode = P.EnumProperty(name="Mode", items=[
+        ("AGE", "Age %", "From the gradient's left end at birth to its right end at the end of the lifetime"),
+        ("SPEED", "Speed", "From the left end when still to the right end at Maximum Speed")], default="AGE", **rb)
+    O.b4d_pm_max_speed = P.FloatProperty(name="Maximum Speed", default=500.0, min=0.0,
+                                         description="The speed (cm per second) that takes the gradient's right end", **live)
+    O.b4d_pm_strength = P.FloatProperty(name="Strength", default=100.0, min=0.0, max=100.0, subtype="PERCENTAGE",
+                                        description="How much the gradient replaces the particles' colour", **live)
+
+
+PROPS = ("b4d_pe_group", "b4d_pe_mode", "b4d_pe_rate", "b4d_pe_per", "b4d_pf_friction", "b4d_pe_count", "b4d_pe_interval", "b4d_pe_start", "b4d_pe_stop",
+         "b4d_pe_seed", "b4d_pe_shape", "b4d_pe_size", "b4d_pe_radius", "b4d_pe_life", "b4d_pe_life_var", "b4d_pe_speed",
+         "b4d_pe_speed_var", "b4d_pe_direction", "b4d_pe_spread", "b4d_pe_pradius", "b4d_pe_pradius_var",
+         "b4d_pe_color_mode", "b4d_pe_color", "b4d_pg_draw", "b4d_pg_dot", "b4d_pg_render", "b4d_pg_falloff", "b4d_pg_opacity", "b4d_pg_glow",
+         "b4d_pg_density", "b4d_pg_vol_size", "b4d_pg_vol_grow", "b4d_pg_voxel", "b4d_pg_noise", "b4d_pg_noise_scale", "b4d_pg_vol_view", "b4d_pf_accel", "b4d_pf_strength",
+         "b4d_pf_scale", "b4d_pf_frequency", "b4d_pm_mode", "b4d_pm_max_speed", "b4d_pm_strength")
+
+
+# --- the stages of a group -----------------------------------------------------------------------------------------
+
+def groups(scene):
+    return [o for o in scene.objects if kind(o) == GROUP] if scene is not None else []
+
+
+def _om_walk(scene):
+    """Every object, depth first in Object Manager order: the order stages run in."""
+    from .managers import om_key
+    kids = {}
+    for o in scene.objects:
+        kids.setdefault(o.parent, []).append(o)
+    out = []
+
+    def walk(parent):
+        for o in sorted(kids.get(parent, []), key=om_key):
+            if o.get("b4d_internal"):
+                continue
+            out.append(o)
+            walk(o)
+    walk(None)
+    return out
+
+
+def _owner_group(ob):
+    p = ob.parent
+    while p is not None:
+        if kind(p) == GROUP:
+            return p
+        p = p.parent
+    return None
+
+
+def stages_of(group, scene):
+    """[(kind, object)] that act on group, in Object Manager order: its emitters, and the forces and mappers at the
+    top level or under it."""
+    out = []
+    for o in _om_walk(scene):
+        k = kind(o)
+        if k is None or k == GROUP or not enabled(o):
+            continue
+        if k == EMITTER:
+            if o.b4d_pe_group == group:
+                out.append((k, o))
+        else:
+            owner = _owner_group(o)
+            if owner is None or owner == group:
+                out.append((k, o))
+    return out
+
+
+def _signature(group, stages):
+    sig = [f"draw:{group.b4d_pg_draw}"]
+    for k, o in stages:
+        extra = ""
+        if k == EMITTER:
+            extra = f"{o.b4d_pe_mode}:{o.b4d_pe_per}:{o.b4d_pe_shape}:{o.b4d_pe_direction}:{o.b4d_pe_color_mode}"
+        elif k == "pt_colormapper":
+            extra = o.b4d_pm_mode
+        sig.append(f"{k}:{o.name}:{extra}")
+    return sig
+
+
+def rebuild(group, scene):
+    stages = stages_of(group, scene)
+    mod = group.modifiers.get(MOD)
+    if mod is None:
+        mod = group.modifiers.new(MOD, "NODES")
+    mod.node_group = pn.build(group, stages, scene)
+    group["b4d_pt_sig"] = _signature(group, stages)
+    group.update_tag()
+
+
+_busy = [False]
+
+
+def sync(scene):
+    if _busy[0] or scene is None:
+        return
+    _busy[0] = True
+    try:
+        for g in groups(scene):
+            mod = g.modifiers.get(MOD)
+            stages = stages_of(g, scene)
+            if (mod is None or mod.node_group is None or mod.node_group.get("b4d_owner") != g.name
+                    or list(g.get("b4d_pt_sig", [])) != _signature(g, stages)):
+                rebuild(g, scene)
+    finally:
+        _busy[0] = False
+
+
+@bpy.app.handlers.persistent
+def _on_update(scene, depsgraph=None):
+    sync(scene)
+
+
+# --- creating ------------------------------------------------------------------------------------------------------
+
+def _new_empty(context, k, size=0.5):
+    from .primitives import tidy_name
+    ob = bpy.data.objects.new(LABELS[k], None)
+    ob.empty_display_type = "PLAIN_AXES"
+    ob.empty_display_size = 0.0001 if k == EMITTER else size     # the emitter draws its own shape (draw handler)
+    ob["b4d_type"] = k
+    context.collection.objects.link(ob)
+    tidy_name(ob)
+    return ob
+
+
+def make_group(context):
+    from .primitives import tidy_name
+    ob = bpy.data.objects.new(LABELS[GROUP], bpy.data.meshes.new(LABELS[GROUP]))
+    ob["b4d_type"] = GROUP
+    context.collection.objects.link(ob)
+    tidy_name(ob)
+    rebuild(ob, context.scene)
+    return ob
+
+
+def create(context, k):
+    if k == GROUP:
+        ob = make_group(context)
+    else:
+        ob = _new_empty(context, k)
+        ob.location = context.scene.cursor.location
+    if k == EMITTER:
+        g = next(iter(groups(context.scene)), None) or make_group(context)
+        ob.b4d_pe_group = g
+    elif k != GROUP:
+        sel = context.view_layer.objects.active
+        if sel is not None and kind(sel) == GROUP and sel.select_get():        # made with a group selected: only that group
+            from . import managers
+            managers.place([ob], sel, scene=context.scene)
+    sync(context.scene)
+    return ob
+
+
+# --- Attribute Manager pages -------------------------------------------------------------------------------------
+
+def _seg(c, ob, prop, text):
+    """A label and the property's choices as side-by-side buttons."""
+    r = c.split(factor=0.4, align=True)
+    lab = r.row(); lab.alignment = "RIGHT"; lab.label(text=text)
+    r.row(align=True).prop(ob, prop, expand=True)
+
+
+def _section(c, ob, key, text):
+    """A heading that folds its rows away (kept per object)."""
+    open_ = ob.get(f"_b4d_pt_open_{key}", True)
+    r = c.row()
+    op = r.operator("blenda4d.pt_fold", text=text, icon="DOWNARROW_HLT" if open_ else "RIGHTARROW", emboss=False)
+    op.owner, op.key = ob.name, key
+    return open_
+
+
+class BLENDA4D_OT_pt_fold(bpy.types.Operator):
+    """Show or hide this section's settings"""
+    bl_idname = "blenda4d.pt_fold"
+    bl_label = "Fold"
+    owner: bpy.props.StringProperty()
+    key: bpy.props.StringProperty()
+
+    def execute(self, context):
+        ob = bpy.data.objects.get(self.owner)
+        if ob is not None:
+            ob[f"_b4d_pt_open_{self.key}"] = not ob.get(f"_b4d_pt_open_{self.key}", True)
+        return {"FINISHED"}
+
+
+class BLENDA4D_OT_pt_create_group(bpy.types.Operator):
+    """Make a new Particle Group and link this emitter to it"""
+    bl_idname = "blenda4d.pt_create_group"
+    bl_label = "Create Group"
+    bl_options = {"REGISTER", "UNDO"}
+    owner: bpy.props.StringProperty()
+
+    def execute(self, context):
+        e = bpy.data.objects.get(self.owner)
+        if e is None:
+            return {"CANCELLED"}
+        e.b4d_pe_group = make_group(context)
+        sync(context.scene)
+        return {"FINISHED"}
+
+
+def page_emission(col, ob):
+    c = col.column()
+    c.prop(ob, "b4d_pe_shape")
+    if ob.b4d_pe_shape in ("RECTANGLE", "CUBE"):
+        s = c.column(align=True)
+        for i, a in enumerate("XYZ"):
+            if ob.b4d_pe_shape == "RECTANGLE" and a == "Z":
+                continue
+            s.prop(ob, "b4d_pe_size", index=i, text=f"Size . {a}")
+    elif ob.b4d_pe_shape in ("CIRCLE", "SPHERE"):
+        c.prop(ob, "b4d_pe_radius")
+    c.separator()
+    c.prop(ob, "b4d_pe_start")
+    _seg(c, ob, "b4d_pe_mode", "Emission Mode")
+    if ob.b4d_pe_mode == "CONSTANT":
+        c.prop(ob, "b4d_pe_rate")
+        _seg(c, ob, "b4d_pe_per", "")
+        c.prop(ob, "b4d_pe_stop")
+    else:
+        c.prop(ob, "b4d_pe_count")
+    if ob.b4d_pe_mode == "PULSE":
+        c.prop(ob, "b4d_pe_interval")
+    c.prop(ob, "b4d_pe_seed")
+
+
+def page_properties(col, ob):
+    c = col.column()
+    if _section(c, ob, "group", "Group"):
+        r = c.row(align=True)
+        r.prop(ob, "b4d_pe_group")
+        r.operator("blenda4d.pt_create_group", text="", icon="ADD").owner = ob.name
+        if not ob.b4d_pe_group:
+            c.label(text="Link a Particle Group: without one nothing is made", icon="INFO")
+    if _section(c, ob, "life", "Lifetime"):
+        r = c.column(align=True); r.prop(ob, "b4d_pe_life"); r.prop(ob, "b4d_pe_life_var", text="Lifetime Variance")
+    if _section(c, ob, "vel", "Velocity"):
+        r = c.column(align=True); r.prop(ob, "b4d_pe_speed"); r.prop(ob, "b4d_pe_speed_var", text="Speed Variance")
+        c.prop(ob, "b4d_pe_direction")
+        if ob.b4d_pe_direction == "AXIS":
+            c.prop(ob, "b4d_pe_spread")
+    if _section(c, ob, "color", "Color"):
+        _seg(c, ob, "b4d_pe_color_mode", "Sample Mode")
+        if ob.b4d_pe_color_mode == "CONSTANT":
+            c.prop(ob, "b4d_pe_color")
+    if _section(c, ob, "radius", "Radius"):
+        r = c.column(align=True); r.prop(ob, "b4d_pe_pradius"); r.prop(ob, "b4d_pe_pradius_var")
+
+
+def page_render(col, ob):
+    c = col.column()
+    _seg(c, ob, "b4d_pg_render", "Render")
+    if ob.b4d_pg_render == "VOLUME":
+        c.prop(ob, "b4d_pg_density"); c.prop(ob, "b4d_pg_vol_size"); c.prop(ob, "b4d_pg_vol_grow"); c.prop(ob, "b4d_pg_falloff")
+        c.prop(ob, "b4d_pg_noise"); c.prop(ob, "b4d_pg_noise_scale"); c.prop(ob, "b4d_pg_voxel")
+        c.prop(ob, "b4d_pg_vol_view")
+    elif ob.b4d_pg_render != "SOLID":
+        c.prop(ob, "b4d_pg_falloff"); c.prop(ob, "b4d_pg_opacity")
+    if ob.b4d_pg_render == "GLOW":
+        c.prop(ob, "b4d_pg_glow")
+    c.label(text="Each particle's colour is the Color attribute: any material can read it", icon="INFO")
+
+
+def page_group(col, ob):
+    c = col.column()
+    c.prop(ob, "b4d_pg_draw")
+    if ob.b4d_pg_draw == "DOTS":
+        c.prop(ob, "b4d_pg_dot")
+    n = count(ob)
+    c.label(text=f"Particles now: {n:,}", icon="PARTICLE_POINT")
+    emitters = [o.name for k, o in stages_of(ob, bpy.context.scene) if k == EMITTER]
+    if not emitters:
+        c.label(text="No emitter is linked to this group", icon="INFO")
+
+
+def count(group):
+    try:
+        dg = bpy.context.evaluated_depsgraph_get()
+        pc = group.evaluated_get(dg).evaluated_geometry().pointcloud
+        return len(pc.points) if pc is not None else 0
+    except Exception:
+        return 0
+
+
+def page_gravity(col, ob):
+    col.column().prop(ob, "b4d_pf_accel")
+
+
+def page_friction(col, ob):
+    col.column().prop(ob, "b4d_pf_friction")
+
+
+def page_turbulence(col, ob):
+    c = col.column()
+    c.prop(ob, "b4d_pf_strength"); c.prop(ob, "b4d_pf_scale"); c.prop(ob, "b4d_pf_frequency")
+
+
+def page_colormapper(col, ob):
+    c = col.column()
+    c.prop(ob, "b4d_pm_mode")
+    if ob.b4d_pm_mode == "SPEED":
+        c.prop(ob, "b4d_pm_max_speed")
+    c.prop(ob, "b4d_pm_strength")
+    g = bpy.data.node_groups.get(ob.get("b4d_ramp", ""))
+    node = g.nodes.get("Gradient") if g is not None else None
+    if node is not None:
+        c.label(text="Gradient")
+        c.template_color_ramp(node, "color_ramp", expand=True)
+
+
+def _scope_hint(col, ob):
+    owner = _owner_group(ob)
+    col.label(text=f"Acts on {owner.name} only" if owner else "Acts on every Particle Group (put it under one to limit it)",
+              icon="INFO")
+
+
+def _with_scope(page):
+    def p(col, ob):
+        page(col, ob)
+        col.separator()
+        _scope_hint(col, ob)
+    return p
+
+
+# --- viewport: the emitter's shape and its direction ---------------------------------------------------------------
+
+def emitter_lines(ob):
+    """Line pairs for the emitter's shape and an arrow along its emission axis, in Blender space."""
+    m = ob.matrix_world
+    cm = 0.01
+    shape = ob.b4d_pe_shape
+    out = []
+
+    def ring(r, plane="XZ", n=48):
+        pts = []
+        for i in range(n + 1):
+            a = 2 * math.pi * i / n
+            c, s = math.cos(a) * r, math.sin(a) * r
+            pts.append(m @ Vector({"XZ": (c, 0, s), "XY": (c, s, 0), "YZ": (0, c, s)}[plane]))
+        return [(pts[i], pts[i + 1]) for i in range(n)]
+    if shape == "RECTANGLE":
+        hx, hz = ob.b4d_pe_size[0] * cm / 2, ob.b4d_pe_size[1] * cm / 2
+        c = [Vector((-hx, 0, -hz)), Vector((hx, 0, -hz)), Vector((hx, 0, hz)), Vector((-hx, 0, hz))]
+        out += [(m @ c[i], m @ c[(i + 1) % 4]) for i in range(4)]
+        length = max(hx, hz)
+    elif shape == "CUBE":
+        hx, hy, hz = ob.b4d_pe_size[0] * cm / 2, ob.b4d_pe_size[2] * cm / 2, ob.b4d_pe_size[1] * cm / 2
+        c = [Vector((x, y, z)) for x in (-hx, hx) for y in (-hy, hy) for z in (-hz, hz)]
+        e = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)]
+        out += [(m @ c[a], m @ c[b]) for a, b in e]
+        length = max(hx, hz)
+    elif shape in ("CIRCLE", "SPHERE"):
+        r = ob.b4d_pe_radius * cm
+        out += ring(r)
+        if shape == "SPHERE":
+            out += ring(r, "XY") + ring(r, "YZ")
+        length = r
+    else:
+        length = 0.25
+    length = max(length, 0.25)
+    tip = Vector((0, length, 0))
+    out += [(m @ Vector((0, 0, 0)), m @ tip), (m @ tip, m @ Vector((0.06, length - 0.12, 0))),
+            (m @ tip, m @ Vector((-0.06, length - 0.12, 0)))]
+    return out
+
+
+def outlines(context):
+    return [(o, emitter_lines(o)) for o in context.view_layer.objects if kind(o) == EMITTER and o.visible_get()]
+
+
+_handle = None
+LINE = (0.95, 0.75, 0.3, 0.9)
+LINE_SEL = (1.0, 0.6, 0.1, 1.0)
+
+
+def _draw():
+    ctx = bpy.context
+    try:
+        objs = [o for o in ctx.view_layer.objects if kind(o) == EMITTER and o.visible_get()]
+    except Exception:
+        return
+    if not objs:
+        return
+    sh = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
+    sh.uniform_float("viewportSize", (ctx.region.width, ctx.region.height))
+    gpu.state.blend_set("ALPHA")
+    for o in objs:
+        sel = o.select_get()
+        sh.uniform_float("color", LINE_SEL if sel else LINE)
+        sh.uniform_float("lineWidth", 1.5 if sel else 1.0)
+        coords = [p for pair in emitter_lines(o) for p in pair]
+        batch_for_shader(sh, "LINES", {"pos": coords}).draw(sh)
+    gpu.state.blend_set("NONE")
+
+
+# --- registration ------------------------------------------------------------------------------------------------
+
+classes = (BLENDA4D_OT_pt_fold, BLENDA4D_OT_pt_create_group)
+
+
+def register():
+    global _handle
+    for c in classes:
+        bpy.utils.register_class(c)
+    _props()
+    pages = {"pt_emitter": ([("EMISSION", "Emission"), ("PROPERTIES", "Properties")],
+                            {"EMISSION": page_emission, "PROPERTIES": page_properties}),
+             "pt_group": ([("GROUP", "Group"), ("RENDER", "Render")], {"GROUP": page_group, "RENDER": page_render}),
+             "pt_gravity": ([("FORCE", "Force")], {"FORCE": _with_scope(page_gravity)}),
+             "pt_turbulence": ([("FORCE", "Force")], {"FORCE": _with_scope(page_turbulence)}),
+             "pt_friction": ([("FORCE", "Force")], {"FORCE": _with_scope(page_friction)}),
+             "pt_colormapper": ([("MAPPER", "Mapper")], {"MAPPER": _with_scope(page_colormapper)})}
+    from . import bars
+    if "particles" in bars.GROUPS:
+        bars.GROUPS["particles"][:] = []
+    for k in ORDER:
+        tabs, pg = pages[k]
+        kinds.add(k, LABELS[k], ICONS[k], create=(lambda k: lambda context: create(context, k))(k), tabs=tabs, pages=pg,
+                  titles={t: LABELS[k] if i == 0 else n for i, (t, n) in enumerate(tabs)}, describe=TIPS[k])
+        kinds.menu_item("Simulate", LABELS[k], k)
+        kinds.create_button("particles", LABELS[k], k)
+    if _on_update not in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.append(_on_update)
+    if _handle is None:
+        _handle = bpy.types.SpaceView3D.draw_handler_add(_draw, (), "WINDOW", "POST_VIEW")
+    from . import handles
+    handles.outlines(outlines)
+
+
+def unregister():
+    global _handle
+    if _on_update in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.remove(_on_update)
+    if _handle is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_handle, "WINDOW")
+        _handle = None
+    from . import handles
+    if outlines in handles.OUTLINES:
+        handles.OUTLINES.remove(outlines)
+    for n in PROPS:
+        if hasattr(bpy.types.Object, n):
+            delattr(bpy.types.Object, n)
+    for c in reversed(classes):
+        if getattr(c, "is_registered", False):
+            bpy.utils.unregister_class(c)

@@ -1,0 +1,255 @@
+# Headless test of the particles module: the first emitter makes and links a Particle Group, stages run in Object
+# Manager order, particles carry their data, forces and mappers change it, and the timings at 100k and 1M particles.
+#   BLENDER_USER_CONFIG=<scratch> Blender -b --factory-startup --python tools/tests/particles_engine.py
+import os
+import sys
+import time
+
+import bpy
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, ROOT)
+from blenda4d import bars, kinds, managers, menus, particles  # noqa: E402
+
+FAIL = []
+OUT = os.environ.get("B4D_OUT", "/tmp")
+
+
+def check(cond, what):
+    print(("ok   " if cond else "FAIL ") + what, flush=True)
+    if not cond:
+        FAIL.append(what)
+
+
+def setup():
+    menus.register()
+    bars.register()
+    managers.register()
+    bpy.utils.register_class(kinds.BLENDA4D_OT_add_kind)
+    particles.register()
+    for ob in list(bpy.data.objects):
+        bpy.data.objects.remove(ob)
+    sc = bpy.context.scene
+    sc.render.fps = 30
+    sc.frame_start, sc.frame_end = 0, 250
+
+
+def make(kind):
+    before = set(bpy.data.objects)
+    bpy.ops.blenda4d.add_kind(kind=kind)
+    return [o for o in bpy.data.objects if o not in before]
+
+
+class Snap:
+    """The group's particles copied out of the evaluated geometry (which is freed once read)."""
+    def __init__(self, pc):
+        self.n = len(pc.points) if pc is not None else 0
+        self.data = {}
+        if pc is not None:
+            for a in pc.attributes:
+                field = "vector" if a.data_type == "FLOAT_VECTOR" else "color" if a.data_type == "FLOAT_COLOR" else "value"
+                try:
+                    self.data[a.name] = [tuple(getattr(d, field)) if field != "value" else d.value for d in a.data]
+                except AttributeError:
+                    pass
+
+    @property
+    def points(self):
+        return range(self.n)
+
+
+def cloud(group):
+    dg = bpy.context.evaluated_depsgraph_get()
+    geo = group.evaluated_get(dg).evaluated_geometry()
+    return Snap(geo.pointcloud)
+
+
+def play_to(frame, start=0):
+    """Step frame by frame from the start, as playback does (a simulation only advances one frame at a time)."""
+    sc = bpy.context.scene
+    times = []
+    for f in range(start, frame + 1):
+        t = time.perf_counter()
+        sc.frame_set(f)
+        bpy.context.evaluated_depsgraph_get()
+        times.append(time.perf_counter() - t)
+    return times
+
+
+def attr(pc, name):
+    return pc.data.get(name)
+
+
+def test_basic():
+    sc = bpy.context.scene
+    new = make("pt_emitter")
+    em = next(o for o in new if o.get("b4d_type") == "pt_emitter")
+    grp = next((o for o in new if o.get("b4d_type") == "pt_group"), None)
+    check(grp is not None, "the first emitter makes a Particle Group")
+    check(em.b4d_pe_group == grp, "and is linked to it")
+    new2 = make("pt_emitter")
+    em2 = next(o for o in new2 if o.get("b4d_type") == "pt_emitter")
+    check(not any(o.get("b4d_type") == "pt_group" for o in new2) and em2.b4d_pe_group == grp, "a second emitter joins the same group")
+    bpy.data.objects.remove(em2)
+    grp.b4d_pg_draw = "RADIUS"                          # (Dots sets a small viewport radius; this checks the data)
+    em.b4d_pe_rate = 300.0
+    em.b4d_pe_life = 20.0
+    particles.sync(sc)
+    play_to(10)
+    pc = cloud(grp)
+    n = pc.n
+    check(90 <= n <= 110, f"Constant 300 per second at 30 fps: about 100 after 10 frames ({n})")
+    for name in ("velocity", "Color", "radius", "age", "lifetime", "id"):
+        check(name in pc.data, f"particles carry {name}")
+    ids = attr(pc, "id")
+    check(ids is not None and len(set(ids)) == len(ids), "every particle has its own id")
+    vel = attr(pc, "velocity")
+    check(vel and all(abs(v[1] - 1.0) < 1e-3 and abs(v[0]) < 1e-3 for v in vel), "they leave along the emitter's axis at 100 cm/s")
+    rad = attr(pc, "radius")
+    check(rad and all(abs(r - 0.01) < 1e-5 for r in rad), "radius 1 cm")
+    play_to(40, 11)
+    pc = cloud(grp)
+    ages = attr(pc, "age")
+    check(ages and max(ages) <= 20 / 30 + 1e-4, f"no particle outlives 20 frames (oldest {max(ages) * 30:.1f} frames)")
+    return em, grp
+
+
+def test_stages(em, grp):
+    sc = bpy.context.scene
+    em.b4d_pe_speed_var = 50.0
+    grav = next(o for o in make("pt_gravity") if o.get("b4d_type") == "pt_gravity")
+    particles.sync(sc)
+    play_to(15)
+    vel = attr(cloud(grp), "velocity")
+    check(vel and min(v[2] for v in vel) < -1.0, "Gravity pulls them down")
+    speeds = [v[1] for v in vel]
+    check(min(speeds) >= 0.75 - 1e-3 and max(speeds) <= 1.25 + 1e-3 and max(speeds) - min(speeds) > 0.3,
+          f"Speed 100 with Variance 50 spreads 75 to 125 cm/s ({min(speeds) * 100:.0f} to {max(speeds) * 100:.0f})")
+    grav.hide_viewport = True
+    particles.sync(sc)
+    check(all(k != "pt_gravity" for k, _o in particles.stages_of(grp, sc)), "a hidden force is left out")
+    grav.hide_viewport = False
+    # scoping: a force under another group does not act on this one
+    other = particles.make_group(bpy.context)
+    managers.place([grav], other, scene=sc)
+    particles.sync(sc)
+    check(all(o != grav for _k, o in particles.stages_of(grp, sc)), "Gravity under another group leaves this one alone")
+    check(any(o == grav for _k, o in particles.stages_of(other, sc)), "and acts on its own group")
+    managers.place([grav], None, scene=sc)
+    bpy.data.objects.remove(other)
+    # Color Mapper: Age %, gradient from the left end at birth
+    cm = next(o for o in make("pt_colormapper") if o.get("b4d_type") == "pt_colormapper")
+    managers.place([cm], None, scene=sc)                  # last: below the emitter
+    particles.sync(sc)
+    play_to(25)
+    pc = cloud(grp)
+    cols, ages = attr(pc, "Color"), attr(pc, "age")
+    young = [c for c, a in zip(cols, ages) if a < 0.05]
+    old = [c for c, a in zip(cols, ages) if a > 0.5]
+    check(young and old and young[0][0] > old[0][0] + 0.2, "Color Mapper colours by age (young yellow, old purple)")
+    order = [k for k, _o in particles.stages_of(grp, sc)]
+    check(order.index("pt_emitter") < order.index("pt_colormapper"), f"stages run in Object Manager order {order}")
+    tb = next(o for o in make("pt_turbulence") if o.get("b4d_type") == "pt_turbulence")
+    fr = next(o for o in make("pt_friction") if o.get("b4d_type") == "pt_friction")
+    particles.sync(sc)
+    play_to(20)
+    check(len(cloud(grp).points) > 0, "Turbulence and Friction build and run")
+    for o in (grav, cm, tb, fr):
+        bpy.data.objects.remove(o)
+    em.b4d_pe_speed_var = 0.0
+    particles.sync(sc)
+
+
+def timing(em, grp, alive, label):
+    """Emit so that `alive` particles live at once (lifetime 50 frames), with Gravity and Turbulence on."""
+    sc = bpy.context.scene
+    grav = next(o for o in make("pt_gravity") if o.get("b4d_type") == "pt_gravity")
+    tb = next(o for o in make("pt_turbulence") if o.get("b4d_type") == "pt_turbulence")
+    em.b4d_pe_per = "FRAME"
+    em.b4d_pe_rate = alive / 50.0
+    em.b4d_pe_life = 50.0
+    em.b4d_pe_shape = "SPHERE"
+    particles.sync(sc)
+    t = play_to(80)
+    n = len(cloud(grp).points)
+    steady = t[55:]
+    ms = 1000 * sum(steady) / len(steady)
+    print(f"TIMING {label}: {n:,} particles alive, {ms:.1f} ms per simulated frame (gravity + turbulence), "
+          f"{1000 / ms:.0f} frames per second of simulation", flush=True)
+    check(n >= alive * 0.95, f"{label}: about {alive:,} alive ({n:,})")
+    for o in (grav, tb):
+        bpy.data.objects.remove(o)
+    return n, ms
+
+
+def render(grp):
+    sc = bpy.context.scene
+    sc.render.engine = "CYCLES"
+    sc.cycles.samples = 8
+    sc.render.resolution_x, sc.render.resolution_y = 320, 240
+    cam = bpy.data.objects.new("Cam", bpy.data.cameras.new("Cam"))
+    sc.collection.objects.link(cam)
+    cam.location = (0, -4, 1.5)
+    cam.rotation_euler = (1.25, 0, 0)
+    sc.camera = cam
+    sun = bpy.data.objects.new("Sun", bpy.data.lights.new("Sun", "SUN"))
+    sun.data.energy = 3.0
+    sun.rotation_euler = (0.6, 0.3, 0.4)
+    sc.collection.objects.link(sun)
+    em = next(o for o in sc.objects if o.get("b4d_type") == "pt_emitter")
+    em.b4d_pe_color_mode = "CONSTANT"
+    em.b4d_pe_color = (1.0, 0.1, 0.1)
+    particles.sync(sc)
+    play_to(60)                                          # the simulation is cached as it plays; a render reads that cache
+    path = os.path.join(OUT, "particles_cycles.png")
+    sc.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+    img = bpy.data.images.load(path)
+    px = list(img.pixels)
+    bg = px[0] + px[1] + px[2]                          # a corner: the background
+    lit = sum(1 for i in range(0, len(px), 4) if abs(px[i] + px[i + 1] + px[i + 2] - bg) > 0.15)
+    check(lit > 200, f"Cycles renders the particles as spheres ({lit} lit pixels, {path})")
+    red = sum(1 for i in range(0, len(px), 4) if px[i] > 2 * px[i + 1] + 0.02)
+    check(red > lit * 0.3, f"in their own colour: red Color gives red spheres ({red} red pixels)")
+
+
+def volume(grp):
+    """Render as Volume: the group's geometry becomes a cloud with density, color and mask grids (shown in the viewport
+    here, since a headless run evaluates as the viewport does)."""
+    sc = bpy.context.scene
+    grp.b4d_pg_render = "VOLUME"
+    grp.b4d_pg_vol_view = True
+    particles.sync(sc)
+    play_to(30)
+    geo = grp.evaluated_get(bpy.context.evaluated_depsgraph_get()).evaluated_geometry()
+    vol = geo.volume
+    names = sorted(g.name for g in vol.grids) if vol is not None else []
+    check(all(n in names for n in ("density", "color", "mask")), f"Volume makes a cloud with its own grids ({names})")
+    grp.b4d_pg_vol_view = False
+    particles.sync(sc)
+    play_to(2)
+    geo = grp.evaluated_get(bpy.context.evaluated_depsgraph_get()).evaluated_geometry()
+    check(geo.volume is None, "and leaves the viewport to the particles unless Show in Viewport is on")
+    grp.b4d_pg_render = "SOLID"
+    particles.sync(sc)
+
+
+def main():
+    setup()
+    em, grp = test_basic()
+    test_stages(em, grp)
+    timing(em, grp, 100_000, "100k")
+    timing(em, grp, 1_000_000, "1M")
+    volume(grp)
+    render(grp)
+    print("PARTICLES ENGINE", "PASSED" if not FAIL else f"FAILED {len(FAIL)}: {FAIL}", flush=True)
+
+
+try:
+    main()
+except Exception:
+    import traceback
+    traceback.print_exc()
+    print("PARTICLES ENGINE CRASHED", flush=True)
+sys.stdout.flush()
+os._exit(0)
