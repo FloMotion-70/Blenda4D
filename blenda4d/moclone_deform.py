@@ -19,6 +19,13 @@ from .primitives import _math
 KINDS = {"polyfx": ("PolyFX", "MOD_TRIANGULATE", "EMPTY", "Makes every face of the mesh it sits under a clone the effectors move", {}),
          "moextrude": ("MoExtrude", "MOD_SOLIDIFY", "EMPTY", "Pushes the faces of the mesh it sits under out in steps the effectors shape", {})}
 SIG = "b4d_fx_sig"
+FX_KIND = "fxdeform"
+# effectors that can deform an object (Target and Group cannot, as in C4D; Delay and ReEffector need a Cloner's list)
+FX_DEFORMS = ("fx_plain", "fx_random", "fx_shader", "fx_step", "fx_time", "fx_formula", "fx_volume", "fx_spline", "fx_sound")
+DEFORM_MODES = [("OFF", "Off", "The effector works only on the clones of the Cloners it is in", 0),
+                ("OBJECT", "Object", "The object it sits under moves, turns and scales as a whole", 1),
+                ("POINT", "Point", "Each point of the object it sits under moves on its own", 2),
+                ("POLYGON", "Polygon", "Each polygon moves, turns and scales on its own, in its own axes; the polygons come apart", 3)]
 
 
 def _live(self, context):
@@ -31,8 +38,15 @@ def _rebuild(self, context):
     self.update_tag()
 
 
+def _deform_mode(self, context):
+    self[SIG] = []
+    self.update_tag()
+
+
 def props():
     O, P = bpy.types.Object, bpy.props
+    O.b4d_fx_deform = P.EnumProperty(name="Deformation", items=DEFORM_MODES, default="OFF", update=_deform_mode,
+                                     description="Let the effector deform the object it sits under, as a deformer does")
     O.b4d_pfx_mode = P.EnumProperty(name="Mode", items=[("FULL", "Full Polys", "Each face moves, turns and scales as one piece", 0),
                                                         ("PARTIAL", "Partial Polys", "Each point takes as much as the PolyFX's own fields give there", 1)],
                                     default="FULL", update=_live)
@@ -51,6 +65,8 @@ def props():
 
 def signature(ob):
     from . import moclone_fx
+    if ob.get("b4d_type") in FX_DEFORMS:
+        return [f"deform:{ob.b4d_fx_deform}"] + moclone_fx._sig_one(0, ob, "")
     return moclone_fx.signature(ob) + [f"mx:{getattr(ob, 'b4d_mx_mode', '')}:{getattr(ob, 'b4d_mx_selection', '')}"]
 
 
@@ -197,7 +213,33 @@ def fill_moextrude(tree, ob):
     ob[SIG] = signature(ob)
 
 
-FILL = {"polyfx": fill_polyfx, "moextrude": fill_moextrude}
+def fill_fxdeform(tree, ob):
+    """An effector under an object, set to deform it (its Deformer tab): the object as one piece (Object), every point
+    a piece (Point) or every polygon cut loose as a piece in its own axes (Polygon); the effector's strength and its own
+    fields say how much each piece takes."""
+    from . import moclone_fx
+    nodes, links = tree.nodes, tree.links
+    gin, gout = nodes.new("NodeGroupInput"), nodes.new("NodeGroupOutput"); gout.is_active_output = True
+    mesh = gin.outputs["Geometry"]
+    mode = ob.b4d_fx_deform
+    frame = None
+    if mode == "POLYGON":
+        split = nodes.new("GeometryNodeSplitEdges"); links.new(mesh, split.inputs["Mesh"])
+        mesh = mp._store(nodes, links, split.outputs["Mesh"], mp.PIECE, "INT", nodes.new("GeometryNodeInputMeshIsland").outputs["Island Index"])
+        frame = _face_frame(nodes, links, nodes.new("GeometryNodeInputNormal").outputs[0])
+    elif mode == "POINT":
+        mesh = mp._store(nodes, links, mesh, mp.PIECE, "INT", nodes.new("GeometryNodeInputIndex").outputs[0])
+    else:
+        mesh = mp._store(nodes, links, mesh, mp.PIECE, "INT", 0)
+    out = mp.pieces_effect(nodes, links, mesh, moclone_fx.self_effect(ob), None, frame=frame)
+    for name in (mp.PIECE, "b4d_color"):
+        rm = nodes.new("GeometryNodeRemoveAttribute"); links.new(out, rm.inputs["Geometry"]); rm.inputs["Name"].default_value = name
+        out = rm.outputs["Geometry"]
+    links.new(out, gout.inputs[0])
+    ob[SIG] = signature(ob)
+
+
+FILL = {"polyfx": fill_polyfx, "moextrude": fill_moextrude, FX_KIND: fill_fxdeform}
 
 
 def refill(tree, ob, kind):
@@ -240,6 +282,14 @@ def page_mx_transform(col, ob):
     c = col.column(align=True)
     for i, a in enumerate("XYZ"):
         c.prop(ob, "b4d_mx_rot", index=i, text=f"R . {a}")
+
+
+def page_deformer(col, ob):
+    """The effector's Deformer tab."""
+    c = col.column()
+    c.prop(ob, "b4d_fx_deform")
+    if ob.b4d_fx_deform != "OFF" and ob.parent is None:
+        c.label(text="Put the effector under an object to deform it", icon="INFO")
 
 
 def register_kind(kind, create):

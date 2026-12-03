@@ -791,6 +791,20 @@ def apply_one(nodes, links, geo, gen, i, e, w, depth=0):
 
 
 
+def self_effect(e):
+    """geo -> geo through one effector on its own, set to deform an object: its Strength, Minimum..Maximum over its
+    own fields, no Cloner list."""
+    def effect(nodes, links, geo):
+        geo = _store(nodes, links, geo, "b4d_hidden", "FLOAT", nodes.new("ShaderNodeValue").outputs[0])
+        fall = falloff(nodes, links, e)
+        lo = _driven(nodes, e, "b4d_fx_min", "var*0.01")
+        hi = _driven(nodes, e, "b4d_fx_max", "var*0.01")
+        v = hi if fall is None else _math(nodes, "ADD", lo, _math(nodes, "MULTIPLY", _math(nodes, "SUBTRACT", hi, lo, links), fall, links), links)
+        w = _math(nodes, "MULTIPLY", v, _driven(nodes, e, "b4d_fx_strength", "var*0.01"), links)
+        return apply_one(nodes, links, geo, e, 0, e, w)
+    return effect
+
+
 def effect_fn(gen, lst="b4d_fx_list", drop_hidden=True):
     """geo -> geo through the Cloner's effectors in list order; hidden clones go at the end (drop_hidden False: they
     keep b4d_hidden = 1, for generators that hide pieces themselves)."""

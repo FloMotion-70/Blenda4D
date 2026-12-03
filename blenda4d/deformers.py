@@ -94,7 +94,15 @@ KIND_SETTINGS["lattice"] = ["b4d_def_strength"]
 
 def kind_of(ob):
     k = ob.get("b4d_type") if ob is not None else None
-    return k if k in DEFORMERS else None
+    if k in DEFORMERS:
+        return k
+    if k in _md.FX_DEFORMS and getattr(ob, "b4d_fx_deform", "OFF") != "OFF":   # an effector set to deform
+        return _md.FX_KIND
+    return None
+
+
+def _label(kind):
+    return "Effector Deformation" if kind == _md.FX_KIND else DEFORMERS[kind][0]
 
 
 def is_deformer(ob):
@@ -109,7 +117,7 @@ def tree_of(ob):
 def stamp(ob, kind, start=None):
     """Give the deformer every setting its kind reads (a missing one would break the tree's drivers)."""
     added = False
-    for key in KIND_SETTINGS[kind]:
+    for key in KIND_SETTINGS.get(kind, ()):
         if key in ob:
             continue
         added = True
@@ -231,13 +239,13 @@ def _ensure_tree(ob, kind, seen):
         ob.update_tag()
     tree = tree_of(ob)
     if tree is None:
-        tree = dn.build(ob, kind, DEFORMERS[kind][0])
+        tree = dn.build(ob, kind, _label(kind))
         ob[TREE] = tree
     elif kind in _md.FILL and list(ob.get(_md.SIG, [])) != _md.signature(ob):   # its Effectors list changed
         _md.refill(tree, ob, kind)
     elif tree.name in seen or not _drives(tree, ob):         # a copied deformer: give it a tree of its own
         if kind in _md.FILL:                                 # its drivers also read its effectors: build it afresh
-            tree = dn.build(ob, kind, DEFORMERS[kind][0])
+            tree = dn.build(ob, kind, _label(kind))
         else:
             tree = tree.copy()
             dn.retarget(tree, ob)
@@ -267,7 +275,7 @@ def _add(mesh, d):
         m = mesh.modifiers.new(LATTICE_TAG + d.name, "LATTICE")
         m.object = d
     else:
-        m = mesh.modifiers.new(DEFORMERS[kind][0], "NODES")
+        m = mesh.modifiers.new(_label(kind), "NODES")
         m.node_group = tree_of(d)
         _put(m, "Deformer", d)
     m.show_expanded = False

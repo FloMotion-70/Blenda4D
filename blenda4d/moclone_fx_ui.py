@@ -22,6 +22,11 @@ def _live(self, context):
     """A changed value reaches the clones now (the drivers read it on the next update)."""
     for g in _cloners():
         g.update_tag()
+    from . import deformers, moclone_deform
+    for o in bpy.data.objects:                         # and the objects effectors deform
+        if deformers.kind_of(o) == moclone_deform.FX_KIND:
+            for t in deformers.targets(o):
+                t.update_tag()
 
 
 def _restructure(self, context):
@@ -667,14 +672,18 @@ def register():
             bars.GROUPS[group][:] = []
     for k, (label, tip) in fx.EFFECTORS.items():
         tabs = [("EFFECTOR", "Effector"), ("PARAMETER", "Parameter"), ("FIELDS", "Fields")]
+        from . import moclone_deform
+        if k in moclone_deform.FX_DEFORMS:                 # C4D's order: Effector, Parameter, Deformer, Fields
+            tabs.insert(2, ("DEFORMER", "Deformer"))
         if k == "fx_group":
             tabs = tabs[:1]
         elif k == "fx_pushapart":
             tabs = tabs[:1]
         kinds.add(k, label, fx.ICONS[k], create=(lambda k: lambda context: create(context, k))(k),
                   tabs=tabs,
-                  pages={"EFFECTOR": page_effector, "PARAMETER": page_parameter, "FIELDS": page_fields},
-                  titles={"EFFECTOR": label, "PARAMETER": "Parameter", "FIELDS": "Fields"},
+                  pages={"EFFECTOR": page_effector, "PARAMETER": page_parameter, "FIELDS": page_fields,
+                         "DEFORMER": moclone_deform.page_deformer},
+                  titles={"EFFECTOR": label, "PARAMETER": "Parameter", "FIELDS": "Fields", "DEFORMER": "Deformer"},
                   describe=tip + " (a selected Cloner takes it into its Effectors list)")
         kinds.create_button("effectors", label + " Effector", k)
     for k, (label, tip) in fx.FIELDS.items():
