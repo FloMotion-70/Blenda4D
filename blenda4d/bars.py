@@ -2,6 +2,8 @@
 """The bars and strips: main menu bar, viewport menu bar and tabs, timeline transport row, document tabs, command
 palette, modes column and create column. Header draws are replaced only while Blenda mode is on (switch.py puts
 Blender's back)."""
+import math
+
 import bpy
 
 from . import icons, menus, roles
@@ -283,9 +285,8 @@ def view_header(self, context):
     display_modes.draw_strip(layout, context)
     layout.separator(factor=1.0)
     row = layout.row(align=True)
-    row.operator("view3d.view_all", text="", icon="VIEW_PAN", emboss=False)
-    row.operator("view3d.zoom_border", text="", icon="VIEW_ZOOM", emboss=False)
-    row.operator("view3d.view_persportho", text="", icon="ORIENTATION_GIMBAL", emboss=False)
+    for icon in NAV_ICONS:                               # press on one and drag (BLENDA4D_OT_view_nav): a button would
+        row.label(text="", icon=icon)                    # only act when the mouse is let go over it
     row.operator("blenda4d.quad_view", text="", icon="FULLSCREEN_EXIT" if sum(a.type == "VIEW_3D" for a in context.screen.areas) > 1 else "FULLSCREEN_ENTER", emboss=False)
 
 
@@ -736,7 +737,86 @@ def draw_create(col, group_gap=0.8, strip=False):
         o.group = name
 
 
-classes = (BLENDA4D_OT_set_mode, BLENDA4D_OT_shading, BLENDA4D_OT_overlay, BLENDA4D_OT_axis_lock, BLENDA4D_OT_toggle_column,
+NAV_ICONS = ("VIEW_PAN", "VIEW_ZOOM", "ORIENTATION_GIMBAL")     # Move, Zoom, Rotate; then the four-views button
+
+
+def _nav_at(context, event):
+    """Which navigation icon is under the mouse in a viewport's icon row: "PAN", "ZOOM", "ORBIT" or None. The icons sit
+    at the right end of the row, one unit each, in front of the four-views button."""
+    area = context.area
+    if area is None or area.type != "VIEW_3D":
+        return None
+    x, y = event.mouse_x, event.mouse_y
+    quad = bool(roles.areas(context.screen, "VIEW_TABS"))
+    for r in area.regions:
+        if r.type not in {"HEADER", "TOOL_HEADER"} or r.width < 2 or r.height < 2 or not (r.y <= y < r.y + r.height):
+            continue
+        if r.type == "HEADER" and not quad:                  # the tab row
+            return None
+        pr = context.preferences.system
+        unit = 20 * pr.ui_scale * pr.pixel_size
+        k = int((r.x + r.width - x - 8 * pr.ui_scale * pr.pixel_size) // unit)
+        return {3: "PAN", 2: "ZOOM", 1: "ORBIT"}.get(k)
+    return None
+
+
+class BLENDA4D_OT_view_nav(bpy.types.Operator):
+    """The viewport's Move, Zoom and Rotate icons, as in C4D: press on the icon and drag to move the view."""
+    bl_idname = "blenda4d.view_nav"
+    bl_label = "Navigate"
+    bl_options = {"INTERNAL"}
+
+    def invoke(self, context, event):
+        how = _nav_at(context, event)
+        area = context.area
+        region = next((r for r in area.regions if r.type == "WINDOW"), None) if how else None
+        if region is None:
+            return {"PASS_THROUGH"}
+        if how == "ZOOM":                                # Blender's own zoom jumps when the drag starts outside the view
+            self.area, self.region, self.r3d = area, region, area.spaces.active.region_3d
+            self.x0, self.y0, self.dist, self.steps = event.mouse_x, event.mouse_y, self.r3d.view_distance, 0
+            context.window.cursor_modal_set("ZOOM_IN")
+            context.window_manager.modal_handler_add(self)
+            return {"RUNNING_MODAL"}
+        op = {"PAN": bpy.ops.view3d.move, "ORBIT": bpy.ops.view3d.rotate}[how]
+        with context.temp_override(area=area, region=region, space_data=area.spaces.active):
+            op("INVOKE_DEFAULT")
+        return {"FINISHED"}
+
+    def modal(self, context, event):
+        """Zoom: drag right or up to zoom in, left or down to zoom out."""
+        if event.type == "MOUSEMOVE":
+            d = (event.mouse_x - self.x0) + (event.mouse_y - self.y0)
+            try:
+                if self.r3d.view_perspective == "CAMERA":        # through a camera: Blender's steps move the camera
+                    want = int(d / 15)
+                    with context.temp_override(area=self.area, region=self.region, space_data=self.area.spaces.active):
+                        while self.steps != want:
+                            step = 1 if want > self.steps else -1
+                            bpy.ops.view3d.zoom(delta=step)
+                            self.steps += step
+                else:
+                    self.r3d.view_distance = max(1e-4, self.dist * math.exp(-d * 0.006))
+                self.area.tag_redraw()
+            except ReferenceError:
+                context.window.cursor_modal_restore()
+                return {"CANCELLED"}
+            return {"RUNNING_MODAL"}
+        if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
+            if self.r3d.view_perspective != "CAMERA":
+                self.r3d.view_distance = self.dist
+            context.window.cursor_modal_restore()
+            return {"CANCELLED"}
+        if event.type == "LEFTMOUSE" and event.value == "RELEASE":
+            context.window.cursor_modal_restore()
+            return {"FINISHED"}
+        return {"RUNNING_MODAL"}
+
+
+_nav_keymaps = []
+
+
+classes = (BLENDA4D_OT_view_nav, BLENDA4D_OT_set_mode, BLENDA4D_OT_shading, BLENDA4D_OT_overlay, BLENDA4D_OT_axis_lock, BLENDA4D_OT_toggle_column,
            BLENDA4D_OT_create, *GROUP_MENUS, BLENDA4D_PT_doc_tabs, BLENDA4D_PT_view_tabs, BLENDA4D_PT_palette, BLENDA4D_PT_palette_more, BLENDA4D_OT_palette_more)
 
 
@@ -744,6 +824,10 @@ def register():
     icons.register()
     for c in classes:
         bpy.utils.register_class(c)
+    kc = bpy.context.window_manager.keyconfigs.addon
+    if kc:                                               # area level: the icon row's own clicks reach it
+        km = kc.keymaps.new(name="Screen Editing", space_type="EMPTY", region_type="WINDOW")
+        _nav_keymaps.append((km, km.keymap_items.new(BLENDA4D_OT_view_nav.bl_idname, "LEFTMOUSE", "PRESS", head=True)))
     bpy.types.WindowManager.b4d_axis = bpy.props.BoolVectorProperty(description='Which axes moving, rotating and scaling may use: X, Y, Z', size=3, default=(True, True, True))
     override()
     _hide_blender_tools()
@@ -755,6 +839,12 @@ def register():
 
 
 def unregister():
+    while _nav_keymaps:
+        km, kmi = _nav_keymaps.pop()
+        try:
+            km.keymap_items.remove(kmi)
+        except Exception:
+            pass
     from . import strip
     from . import fitzoom, toolcol
     fitzoom.unregister()
